@@ -5,6 +5,7 @@
     "baseUrl": "https://drampay.net"
   },
   "qopay": {
+    "enabled": false,
     "userToken": "1ff0e5b2dd0096245789f08a9df5cc1c",
     "baseUrl": "https://qo-pay.com"
   }

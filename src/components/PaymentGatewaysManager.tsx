@@ -65,7 +65,7 @@ export const PaymentGatewaysManager: React.FC<PaymentGatewaysManagerProps> = ({
   const [isCheckingDrampayUtr, setIsCheckingDrampayUtr] = useState(false);
 
   // QO Pay state (https://qo-pay.com)
-  const [qopayEnabled, setQopayEnabled] = useState(adminSettings.qopayEnabled ?? true);
+  const [qopayEnabled, setQopayEnabled] = useState(adminSettings.qopayEnabled ?? false);
   const [qopayUserToken, setQopayUserToken] = useState(adminSettings.qopayUserToken || '');
   const [qopayBaseUrl, setQopayBaseUrl] = useState(adminSettings.qopayBaseUrl || 'https://qo-pay.com');
   const [qopayAutoApprove, setQopayAutoApprove] = useState(adminSettings.qopayAutoApprove ?? true);
@@ -196,6 +196,7 @@ export const PaymentGatewaysManager: React.FC<PaymentGatewaysManagerProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          enabled: isQopayOn,
           userToken: qopayUserToken.trim(),
           baseUrl: qopayBaseUrl.trim() || 'https://qo-pay.com',
         }),
@@ -227,6 +228,15 @@ export const PaymentGatewaysManager: React.FC<PaymentGatewaysManagerProps> = ({
         paymentGatewayProvider: nextVal ? 'drampay' : (nextQopay ? 'qopay' : 'manual'),
         paymentGatewayEnabled: nextVal || nextQopay,
       });
+      fetch('/api/qopay/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: nextQopay,
+          userToken: qopayUserToken.trim(),
+          baseUrl: qopayBaseUrl.trim() || 'https://qo-pay.com',
+        }),
+      }).catch(console.warn);
       showToast(nextVal ? '✓ DramPay switched ON (QO Pay turned OFF)' : '✓ DramPay switched OFF');
     } catch (err: any) {
       showToast(`Error switching DramPay: ${err.message || ''}`);
@@ -245,6 +255,15 @@ export const PaymentGatewaysManager: React.FC<PaymentGatewaysManagerProps> = ({
         paymentGatewayProvider: nextVal ? 'qopay' : (nextDrampay ? 'drampay' : 'manual'),
         paymentGatewayEnabled: nextVal || nextDrampay,
       });
+      fetch('/api/qopay/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: nextVal,
+          userToken: qopayUserToken.trim(),
+          baseUrl: qopayBaseUrl.trim() || 'https://qo-pay.com',
+        }),
+      }).catch(console.warn);
       showToast(nextVal ? '✓ QO Pay switched ON (DramPay turned OFF)' : '✓ QO Pay switched OFF');
     } catch (err: any) {
       showToast(`Error switching QO Pay: ${err.message || ''}`);

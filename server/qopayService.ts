@@ -46,6 +46,27 @@ export const db =
   }
 })();
 
+export async function loadQoPaySettingsFromFirestoreOnce(): Promise<{
+  enabled: boolean;
+  userToken?: string;
+  baseUrl?: string;
+} | null> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'admin'));
+    if (!snap.exists()) return null;
+    const data = snap.data() || {};
+    const enabled = data.qopayEnabled === true || data.paymentGatewayProvider === 'qopay';
+    return {
+      enabled,
+      userToken: typeof data.qopayUserToken === 'string' ? data.qopayUserToken.trim() : undefined,
+      baseUrl: typeof data.qopayBaseUrl === 'string' ? data.qopayBaseUrl.trim() : undefined,
+    };
+  } catch (err) {
+    console.warn('[QO-Pay-Firestore] Could not load settings/admin on boot:', err);
+    return null;
+  }
+}
+
 export function normalizeMobile(m?: string | null): string {
   const digits = String(m || '').replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : digits;
@@ -187,7 +208,12 @@ export async function findQoPayDeposit(orderId?: string, depositId?: string): Pr
 
 export async function getPendingQoPayDepositsFromFirestore(): Promise<any[]> {
   try {
-    const q = query(collection(db, 'deposits'), where('gateway', '==', 'qopay'));
+    const q = query(
+      collection(db, 'deposits'),
+      where('gateway', '==', 'qopay'),
+      where('status', 'in', ['gateway_pending', 'in_process']),
+      limit(25)
+    );
     const snap = await getDocs(q);
     const now = Date.now();
     const maxAgeMs = 12 * 60 * 60 * 1000; // 12 hours
@@ -195,7 +221,6 @@ export async function getPendingQoPayDepositsFromFirestore(): Promise<any[]> {
     snap.forEach((docSnap) => {
       const data = docSnap.data();
       if (!data) return;
-      if (data.status !== 'gateway_pending' && data.status !== 'in_process') return;
       if (data.timestamp && now - Number(data.timestamp) > maxAgeMs) return;
       pending.push({ id: docSnap.id, ...data });
     });

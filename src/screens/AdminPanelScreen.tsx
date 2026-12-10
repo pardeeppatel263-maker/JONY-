@@ -391,7 +391,7 @@ export const AdminPanelScreen: React.FC = () => {
   const [testResult, setTestResult] = useState<string | null>(null);
 
   // QO Pay API Specific State (https://qo-pay.com/api)
-  const [qopayEnabled, setQopayEnabled] = useState(adminSettings.qopayEnabled ?? true);
+  const [qopayEnabled, setQopayEnabled] = useState(adminSettings.qopayEnabled ?? false);
   const [qopayUserToken, setQopayUserToken] = useState(adminSettings.qopayUserToken || '');
   const [qopayBaseUrl, setQopayBaseUrl] = useState(adminSettings.qopayBaseUrl || 'https://qo-pay.com');
   const [qopayAutoApprove, setQopayAutoApprove] = useState(adminSettings.qopayAutoApprove ?? true);
@@ -509,6 +509,7 @@ export const AdminPanelScreen: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          enabled: isQopayOn,
           userToken: qopayUserToken.trim(),
           baseUrl: qopayBaseUrl.trim() || 'https://qo-pay.com',
         }),
@@ -555,6 +556,7 @@ export const AdminPanelScreen: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          enabled: Boolean(qopayEnabled),
           userToken: qopayUserToken.trim(),
           baseUrl: qopayBaseUrl.trim() || 'https://qo-pay.com',
         }),

@@ -10,6 +10,7 @@ import {
   fulfillQoPayOrder,
   getPendingQoPayDepositsFromFirestore,
   markQoPayDepositFailed,
+  loadQoPaySettingsFromFirestoreOnce,
 } from './server/qopayService';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1056,6 +1057,7 @@ async function startServer() {
   // ==========================================
 
   const qopayConfig = {
+    enabled: persistedGateway.qopay?.enabled === true,
     userToken: persistedGateway.qopay?.userToken || process.env.QOPAY_USER_TOKEN || '1ff0e5b2dd0096245789f08a9df5cc1c',
     baseUrl: persistedGateway.qopay?.baseUrl || process.env.QOPAY_BASE_URL || 'https://qo-pay.com',
   };
@@ -1139,6 +1141,7 @@ async function startServer() {
   app.get('/api/qopay/config', (_req, res) => {
     return res.json({
       success: true,
+      enabled: qopayConfig.enabled,
       configured: Boolean(qopayConfig.userToken),
       baseUrl: qopayConfig.baseUrl,
       hasUserToken: Boolean(qopayConfig.userToken),
@@ -1147,13 +1150,16 @@ async function startServer() {
 
   // 2. Set Gateway Config dynamically from Admin Panel
   app.post('/api/qopay/config', (req, res) => {
-    const { userToken, baseUrl } = req.body || {};
+    const { userToken, baseUrl, enabled } = req.body || {};
+    if (typeof enabled === 'boolean') qopayConfig.enabled = enabled;
     if (userToken !== undefined) qopayConfig.userToken = String(userToken).trim();
     if (baseUrl !== undefined) qopayConfig.baseUrl = String(baseUrl).trim() || 'https://qo-pay.com';
     savePersistedGatewayConfig({ qopay: qopayConfig });
+    syncServerQoPayPollerTimer();
 
     return res.json({
       success: true,
+      enabled: qopayConfig.enabled,
       configured: Boolean(qopayConfig.userToken),
       baseUrl: qopayConfig.baseUrl,
       message: 'Payment Gateway runtime configuration updated successfully',
@@ -1253,6 +1259,12 @@ async function startServer() {
 
   // 4. Create Payin Order (Calls POST https://qo-pay.com/api/create-order)
   app.post('/api/qopay/payin/create', async (req, res) => {
+    if (!qopayConfig.enabled) {
+      return res.status(403).json({
+        success: false,
+        message: 'QO Pay payment gateway is currently turned OFF by admin.',
+      });
+    }
     try {
       const {
         userToken = qopayConfig.userToken,
@@ -1792,6 +1804,12 @@ async function startServer() {
 
   // 8. Create Payout / Withdrawal (Calls POST https://qo-pay.com/api/create-payout)
   app.post('/api/qopay/payout/create', async (req, res) => {
+    if (!qopayConfig.enabled) {
+      return res.status(403).json({
+        success: false,
+        message: 'QO Pay payout gateway is currently turned OFF by admin.',
+      });
+    }
     try {
       const {
         userToken = qopayConfig.userToken,
@@ -1915,9 +1933,10 @@ async function startServer() {
     });
   }
 
-  // Server-side background poller: detects QO Pay payments even if user closed browser or skipped callback
+  // Server-side background poller: ONLY runs when QO Pay gateway is explicitly enabled
   let isServerPollerRunning = false;
   const runServerQoPayPoller = async () => {
+    if (!qopayConfig.enabled) return;
     if (isServerPollerRunning) return;
     isServerPollerRunning = true;
     try {
@@ -1979,11 +1998,30 @@ async function startServer() {
     }
   };
 
-  setInterval(runServerQoPayPoller, 6000);
+  let qopayPollerInterval: ReturnType<typeof setInterval> | null = null;
+  function syncServerQoPayPollerTimer() {
+    if (qopayConfig.enabled) {
+      if (!qopayPollerInterval) {
+        qopayPollerInterval = setInterval(runServerQoPayPoller, 6000);
+        setTimeout(runServerQoPayPoller, 1500);
+      }
+    } else if (qopayPollerInterval) {
+      clearInterval(qopayPollerInterval);
+      qopayPollerInterval = null;
+    }
+  }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', async () => {
     console.log(`Server is running at http://0.0.0.0:${PORT}`);
-    setTimeout(runServerQoPayPoller, 4000);
+    // Sync once on server boot from Firestore settings/admin so restarts preserve Admin Panel ON/OFF state
+    const cloudCfg = await loadQoPaySettingsFromFirestoreOnce();
+    if (cloudCfg) {
+      qopayConfig.enabled = cloudCfg.enabled;
+      if (cloudCfg.userToken) qopayConfig.userToken = cloudCfg.userToken;
+      if (cloudCfg.baseUrl) qopayConfig.baseUrl = cloudCfg.baseUrl;
+      savePersistedGatewayConfig({ qopay: qopayConfig });
+    }
+    syncServerQoPayPollerTimer();
   });
 }
 

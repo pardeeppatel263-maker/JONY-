@@ -1105,7 +1105,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     megaBonusAutoStopOnLimit: true,
     megaBonusBannerTheme: 'amber',
     paymentGatewayEnabled: true,
-    paymentGatewayProvider: 'qopay',
+    paymentGatewayProvider: 'manual',
     paymentGatewayMerchantId: '',
     paymentGatewayApiKey: '',
     paymentGatewayApiSecret: '',
@@ -1121,7 +1121,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     drampayAutoPayoutEnabled: true,
     drampayUpiMode: 'both',
     // QO Pay API Gateway Configuration (https://qo-pay.com)
-    qopayEnabled: true,
+    qopayEnabled: false,
     qopayUserToken: '1ff0e5b2dd0096245789f08a9df5cc1c',
     qopayBaseUrl: 'https://qo-pay.com',
     qopayAutoApprove: true,
@@ -1913,12 +1913,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }),
               }).catch(() => {});
             }
-            if (mergedSettings.qopayUserToken) {
+            if (mergedSettings.qopayUserToken || mergedSettings.qopayEnabled !== undefined) {
+              const isQoPayOn =
+                mergedSettings.qopayEnabled === true || mergedSettings.paymentGatewayProvider === 'qopay';
               fetch('/api/qopay/config', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                  userToken: mergedSettings.qopayUserToken,
+                  enabled: isQoPayOn,
+                  userToken: mergedSettings.qopayUserToken || '',
                   baseUrl: mergedSettings.qopayBaseUrl || 'https://qo-pay.com',
                 }),
               }).catch(() => {});
@@ -2015,9 +2018,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (!current.qopayUserToken || current.qopayUserToken.trim() === '') {
             updates.qopayUserToken = '1ff0e5b2dd0096245789f08a9df5cc1c';
-            updates.qopayEnabled = true;
-            updates.drampayEnabled = false;
-            updates.paymentGatewayProvider = 'qopay';
           }
           // One-time lock migration to exact Level 0..8 VIP plans; once locked, NEVER overwritten automatically again!
           if (current.plansLockedRevision !== PLANS_LOCK_REVISION) {
@@ -8001,7 +8001,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isLowSuccessRateHold?: boolean;
     message?: string;
   }> => {
-    if (adminSettings.qopayEnabled === false && adminSettings.paymentGatewayProvider !== 'qopay') {
+    if (adminSettings.qopayEnabled !== true && adminSettings.paymentGatewayProvider !== 'qopay') {
       return {
         success: false,
         message: 'Payment gateway is currently turned OFF by admin.',
@@ -8797,6 +8797,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const isExplicitCallbackReturn = Boolean(orderIdFromUrl || returnedFromUrl);
 
+    const isQoPayOn =
+      adminSettingsRef.current?.qopayEnabled === true ||
+      adminSettingsRef.current?.paymentGatewayProvider === 'qopay';
+
+    // If QO Pay is disabled and user did not return from an explicit gateway callback URL, skip background verification
+    if (!isQoPayOn && !isExplicitCallbackReturn) {
+      return;
+    }
+
     // Trigger silent check when user resumes app after opening QO Pay cashier
     const hasResumedPendingOrder =
       Boolean(pendingOrder?.orderId) &&
@@ -9097,12 +9106,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // the user closed the payment modal, navigated away, or did not return via callback redirect.
   const isBgPollingQoPayRef = useRef(false);
   useEffect(() => {
+    const isQoPayOn =
+      adminSettings.qopayEnabled === true || adminSettings.paymentGatewayProvider === 'qopay';
+    if (!isQoPayOn) return;
     if (!isLoggedIn && currentScreen !== 'admin') return;
 
     const pollPendingQoPayOrders = async () => {
       if (isBgPollingQoPayRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (adminSettingsRef.current?.qopayAutoApprove === false) return;
+      const liveSettings = adminSettingsRef.current;
+      if (liveSettings?.qopayEnabled !== true && liveSettings?.paymentGatewayProvider !== 'qopay') return;
+      if (liveSettings?.qopayAutoApprove === false) return;
 
       isBgPollingQoPayRef.current = true;
       try {
@@ -9203,7 +9217,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('focus', handleFocusPoll);
       document.removeEventListener('visibilitychange', handleFocusPoll);
     };
-  }, [isLoggedIn, currentScreen]);
+  }, [isLoggedIn, currentScreen, adminSettings.qopayEnabled, adminSettings.paymentGatewayProvider]);
 
   const dismissAdminAlert = async (): Promise<void> => {
     setUser((prev) => ({

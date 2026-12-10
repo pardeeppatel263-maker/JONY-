@@ -128,7 +128,7 @@ interface AppContextType {
   submitUPIPaymentProof: (utrNumber: string, screenshotUrl?: string) => void;
   submitUserUtrForDeposit: (orderIdOrDepositId: string, utrNumber: string) => Promise<boolean>;
   completeUPIPayment: () => void;
-  approvePaymentDeposit: (depositId: string, overrideDeposit?: PaymentDeposit, approvalSource?: string) => Promise<void> | void;
+  approvePaymentDeposit: (depositId: string, overrideDeposit?: PaymentDeposit, approvalSource?: string, customReason?: string) => Promise<void> | void;
   rejectPaymentDeposit: (depositId: string, reason?: string) => void;
   buyPlanWithWallet: (plan: PlanItem) => { success: boolean; message: string };
   buyPlanWithUPI: (plan: PlanItem, openModalDirectly?: boolean) => void;
@@ -181,10 +181,10 @@ interface AppContextType {
   pendingInviteCode: string;
   
   // Admin actions
-  approveWithdrawal: (txId: string) => void;
+  approveWithdrawal: (txId: string, reason?: string) => void;
   rejectWithdrawal: (txId: string, reason?: string) => void;
   adjustUserBalance: (amount: number, isCredit: boolean, reason: string, targetMobile?: string) => void;
-  approveTaskSubmission: (subId: string) => void;
+  approveTaskSubmission: (subId: string, reason?: string) => void;
   rejectTaskSubmission: (subId: string, reason?: string) => void;
   updateAdminSettings: (settings: Partial<AdminSettings>) => void;
   addNewSurvey: (title: string, reward: number, description: string) => void;
@@ -250,9 +250,13 @@ interface AppContextType {
   // 7. Clean Test Data
   cleanTestData: () => Promise<{ deletedDeposits: number; deletedSubmissions: number; message: string }>;
 
-  // 5. Direct User Alert & Rejections with Reason
+  // 5. Direct User Alert, Approvals & Rejections with Reason
+  approveWithdrawalWithReason: (withdrawalId: string, userMobile: string, reason: string) => Promise<boolean>;
   rejectWithdrawalWithReason: (withdrawalId: string, userMobile: string, reason: string) => Promise<boolean>;
+  approvePaymentDepositWithReason: (depositId: string, reason: string) => Promise<boolean>;
   rejectPaymentDepositWithReason: (depositId: string, reason: string) => Promise<boolean>;
+  approveTaskSubmissionWithReason: (subId: string, reason: string) => Promise<boolean>;
+  rejectTaskSubmissionWithReason: (subId: string, reason: string) => Promise<boolean>;
   dismissAdminAlert: () => Promise<void>;
 
   // Feature 1: Lucky Spin & Scratch Cards
@@ -371,6 +375,203 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 const normalizeMobile = (m?: string | null) => {
   const digits = (m || '').replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
+const getMobileVariants = (mobile?: string | null): string[] => {
+  const clean = normalizeMobile(mobile);
+  const raw = (mobile || '').trim();
+  const variants = new Set<string>();
+  if (raw) variants.add(raw);
+  if (clean && clean.length >= 10) {
+    variants.add(clean);
+    variants.add(`+91 ${clean}`);
+    variants.add(`+91${clean}`);
+    variants.add(`91${clean}`);
+    variants.add(`0${clean}`);
+  }
+  return Array.from(variants).slice(0, 10);
+};
+
+const isQuotaExceededError = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    Boolean(e.message && e.message.toLowerCase().includes('quota'))
+  );
+};
+
+const stripOversizedScreenshots = <T extends object>(list: T[]): T[] =>
+  list.slice(0, 80).map((item) => {
+    const record = item as T & { screenshotUrl?: unknown; screenshotDataUrl?: unknown };
+    if (record && typeof record.screenshotUrl === 'string' && record.screenshotUrl.length > 24000) {
+      return { ...item, screenshotUrl: undefined };
+    }
+    if (record && typeof record.screenshotDataUrl === 'string' && record.screenshotDataUrl.length > 24000) {
+      return { ...item, screenshotDataUrl: undefined };
+    }
+    return item;
+  });
+
+const compactRegisteredUsersForStorage = (
+  list: RegisteredUserAccount[],
+  activeMobile?: string | null
+): RegisteredUserAccount[] => {
+  const cleanActive = normalizeMobile(activeMobile);
+  return list.map((u) => {
+    const isSelf = cleanActive && normalizeMobile(u?.mobile) === cleanActive;
+    if (isSelf) return u;
+    if (Array.isArray(u?.transactions) && u.transactions.length > 10) {
+      return { ...u, transactions: u.transactions.slice(0, 10) };
+    }
+    return u;
+  });
+};
+
+const safeSetLocalStorage = (
+  key: string,
+  value: string,
+  priority: 'critical' | 'secondary' = 'secondary'
+): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    if (!isQuotaExceededError(err)) {
+      console.warn(`LocalStorage write warning (${key}):`, err);
+      return;
+    }
+    try {
+      localStorage.removeItem('taskvibe_tasks');
+      localStorage.removeItem('taskvibe_surveys');
+      const rawSubs = localStorage.getItem('taskvibe_submissions');
+      if (rawSubs) {
+        try {
+          const parsedSubs = JSON.parse(rawSubs);
+          if (Array.isArray(parsedSubs)) {
+            localStorage.setItem('taskvibe_submissions', JSON.stringify(stripOversizedScreenshots(parsedSubs)));
+          }
+        } catch {
+          localStorage.removeItem('taskvibe_submissions');
+        }
+      }
+      const rawDeps = localStorage.getItem('taskvibe_payment_deposits');
+      if (rawDeps) {
+        try {
+          const parsedDeps = JSON.parse(rawDeps);
+          if (Array.isArray(parsedDeps)) {
+            localStorage.setItem('taskvibe_payment_deposits', JSON.stringify(stripOversizedScreenshots(parsedDeps)));
+          }
+        } catch {
+          localStorage.removeItem('taskvibe_payment_deposits');
+        }
+      }
+      if (priority === 'critical') {
+        const rawUsers = localStorage.getItem('taskvibe_registered_users');
+        if (rawUsers) {
+          try {
+            const parsedUsers = JSON.parse(rawUsers);
+            if (Array.isArray(parsedUsers)) {
+              const activeMob = localStorage.getItem('taskvibe_active_mobile');
+              localStorage.setItem(
+                'taskvibe_registered_users',
+                JSON.stringify(compactRegisteredUsersForStorage(parsedUsers, activeMob))
+              );
+            }
+          } catch {}
+        }
+      }
+      localStorage.setItem(key, value);
+    } catch (retryErr) {
+      if (priority === 'critical') {
+        try {
+          localStorage.removeItem('taskvibe_registered_users');
+          localStorage.removeItem('taskvibe_payment_deposits');
+          localStorage.removeItem('taskvibe_submissions');
+          localStorage.setItem(key, value);
+        } catch {}
+      }
+      console.warn(`LocalStorage quota recovery failed (${key}):`, retryErr);
+    }
+  }
+};
+
+const mergeTransactionArrays = (
+  primary?: TransactionItem[] | null,
+  secondary?: TransactionItem[] | null
+): TransactionItem[] => {
+  const a = Array.isArray(primary) ? primary.filter(Boolean) : [];
+  const b = Array.isArray(secondary) ? secondary.filter(Boolean) : [];
+  if (a.length === 0) return b;
+  if (b.length === 0) return a;
+  const seen = new Set<string>();
+  const merged: TransactionItem[] = [];
+  for (const tx of [...a, ...b]) {
+    const txKey = tx.id || `${tx.type}_${tx.date}_${tx.amount}_${tx.title}`;
+    if (!seen.has(txKey)) {
+      seen.add(txKey);
+      merged.push(tx);
+    }
+  }
+  return merged;
+};
+
+const mergeUserPreservingMembershipAndHistory = (
+  curr: UserProfile & { transactions?: TransactionItem[] },
+  cloudData: Partial<RegisteredUserAccount>,
+  isFromCache: boolean
+): UserProfile & { transactions?: TransactionItem[] } => {
+  const currPlans = Array.isArray(curr.purchasedPlanIds) ? curr.purchasedPlanIds : [];
+  const cloudPlans = Array.isArray(cloudData.purchasedPlanIds) ? cloudData.purchasedPlanIds : [];
+  const currVip = typeof curr.vipLevel === 'number' ? curr.vipLevel : 0;
+  const cloudVip = typeof cloudData.vipLevel === 'number' ? cloudData.vipLevel : currVip;
+  const mergedVip = isFromCache ? Math.max(currVip, cloudVip) : cloudVip;
+
+  const mergedPlans = isFromCache
+    ? Array.from(new Set([...currPlans, ...cloudPlans]))
+    : Array.isArray(cloudData.purchasedPlanIds)
+    ? cloudPlans.length === 0 && currPlans.length > 0 && mergedVip > 0
+      ? currPlans
+      : cloudPlans
+    : currPlans;
+
+  const mergedVipTag =
+    mergedVip > cloudVip && curr.vipTag
+      ? curr.vipTag
+      : cloudData.vipTag || curr.vipTag;
+
+  const currTxs = Array.isArray(curr.transactions) ? curr.transactions : [];
+  const mergedTransactions = isFromCache
+    ? mergeTransactionArrays(currTxs, cloudData.transactions)
+    : Array.isArray(cloudData.transactions)
+    ? cloudData.transactions
+    : currTxs;
+
+  const todayStr = new Date().toDateString();
+  const currTodayWatched = curr.lastVideoWatchDate === todayStr ? Number(curr.todayVideosWatched || 0) : 0;
+  const cloudTodayWatched = cloudData.lastVideoWatchDate === todayStr ? Number(cloudData.todayVideosWatched || 0) : 0;
+  const mergedTodayWatched = isFromCache
+    ? Math.max(currTodayWatched, cloudTodayWatched)
+    : typeof cloudData.todayVideosWatched === 'number'
+    ? cloudData.todayVideosWatched
+    : currTodayWatched;
+  const mergedLastVideoWatchDate =
+    isFromCache && (currTodayWatched > 0 || cloudTodayWatched > 0)
+      ? todayStr
+      : cloudData.lastVideoWatchDate || curr.lastVideoWatchDate;
+
+  return {
+    ...curr,
+    ...cloudData,
+    vipLevel: mergedVip,
+    vipTag: mergedVipTag,
+    purchasedPlanIds: mergedPlans,
+    transactions: mergedTransactions,
+    todayVideosWatched: mergedTodayWatched,
+    lastVideoWatchDate: mergedLastVideoWatchDate,
+  };
 };
 
 const extractReferralCode = (raw?: string | null): string => {
@@ -569,24 +770,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Stored state with local storage fallback
+  // Stored state with local storage fallback (merges taskvibe_user + taskvibe_registered_users so VIP/history never drop)
   const [user, setUser] = useState<UserProfile>(() => {
     try {
       const savedUserRaw = localStorage.getItem('taskvibe_user');
-      if (savedUserRaw) {
-        const parsed = JSON.parse(savedUserRaw);
-        if (parsed && (parsed.mobile || parsed.name)) {
-          return parsed;
-        }
-      }
-      const activeMobile = localStorage.getItem('taskvibe_active_mobile');
+      const parsedUser: UserProfile | null = savedUserRaw ? JSON.parse(savedUserRaw) : null;
+      const activeMobile =
+        localStorage.getItem('taskvibe_active_mobile') || parsedUser?.mobile || '';
+      const cleanActive = normalizeMobile(activeMobile);
       const savedUsersRaw = localStorage.getItem('taskvibe_registered_users');
       const parsedUsers: RegisteredUserAccount[] = savedUsersRaw ? JSON.parse(savedUsersRaw) : [];
-      if (activeMobile) {
-        const cleanActive = normalizeMobile(activeMobile);
-        const matched = parsedUsers.find((u) => normalizeMobile(u.mobile) === cleanActive);
-        if (matched) return matched;
+      const matched = cleanActive
+        ? parsedUsers.find((u) => normalizeMobile(u?.mobile) === cleanActive) || null
+        : null;
+
+      if (parsedUser && (parsedUser.mobile || parsedUser.name)) {
+        return matched
+          ? mergeUserPreservingMembershipAndHistory(parsedUser, matched, true)
+          : parsedUser;
       }
+      if (matched) return matched;
       return emptyUser;
     } catch {
       return emptyUser;
@@ -600,16 +803,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [transactions, setTransactions] = useState<TransactionItem[]>(() => {
     try {
       const savedAuth = localStorage.getItem('taskvibe_auth');
-      const activeMobile = localStorage.getItem('taskvibe_active_mobile');
+      if (savedAuth !== 'true') return [];
+
+      const savedTxsRaw = localStorage.getItem('taskvibe_txs');
+      const parsedTxs: TransactionItem[] = savedTxsRaw ? JSON.parse(savedTxsRaw) : [];
+
+      const savedUserRaw = localStorage.getItem('taskvibe_user');
+      const parsedUser: (UserProfile & { transactions?: TransactionItem[] }) | null = savedUserRaw
+        ? JSON.parse(savedUserRaw)
+        : null;
+
+      const activeMobile =
+        localStorage.getItem('taskvibe_active_mobile') || parsedUser?.mobile || '';
+      const cleanActive = normalizeMobile(activeMobile);
+
       const savedUsersRaw = localStorage.getItem('taskvibe_registered_users');
       const parsedUsers: RegisteredUserAccount[] = savedUsersRaw ? JSON.parse(savedUsersRaw) : [];
+      const matched = cleanActive
+        ? parsedUsers.find((u) => normalizeMobile(u?.mobile) === cleanActive)
+        : undefined;
 
-      if (savedAuth === 'true' && activeMobile) {
-        const cleanActive = normalizeMobile(activeMobile);
-        const matched = parsedUsers.find((u) => normalizeMobile(u.mobile) === cleanActive);
-        if (matched && matched.transactions) return matched.transactions;
-      }
-      return [];
+      const userEmbeddedTxs =
+        parsedUser && (!cleanActive || normalizeMobile(parsedUser.mobile) === cleanActive)
+          ? parsedUser.transactions || []
+          : [];
+      const matchedTxs = matched?.transactions || [];
+
+      const combined = mergeTransactionArrays(
+        Array.isArray(parsedTxs) && parsedTxs.length > 0 ? parsedTxs : userEmbeddedTxs,
+        mergeTransactionArrays(userEmbeddedTxs, matchedTxs)
+      );
+      return combined;
     } catch {
       return [];
     }
@@ -846,7 +1070,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     announcementButtonText: 'Check VIP Plans ⭐',
     announcementButtonAction: 'member_plans',
     announcementDate: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-    spinEnabled: true,
+    spinEnabled: false,
     dailyFreeSpins: 2,
     spinPrizes: [5, 10, 25, 50, 100, 0, 2, 15],
     spinStartDate: '',
@@ -859,12 +1083,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     spinAutoStopOnLimit: true,
     spinRequireTasksCompleted: false,
     spinDisabledMessage: '',
-    flashBannerEnabled: true,
+    flashBannerEnabled: false,
     flashBannerType: 'offer',
     flashBannerTag: 'MEGA BONUS',
     flashBannerText: '🔥 Sunday Special: Complete daily tasks now to earn instant ₹100 bonus cash!',
     flashBannerAction: 'mega_bonus',
-    megaBonusEnabled: true,
+    megaBonusEnabled: false,
     megaBonusTitle: 'Sunday Special Mega Bonus',
     megaBonusTag: 'MEGA BONUS',
     megaBonusDescription: '🔥 Sunday Special: Complete daily tasks now to earn instant ₹100 bonus cash credited directly into your wallet balance!',
@@ -929,7 +1153,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     plansLockedRevision: PLANS_LOCK_REVISION,
   };
 
-  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(true);
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
 
   const [adminSettings, setAdminSettings] = useState<AdminSettings>(() => {
     try {
@@ -943,6 +1167,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           ...defaultAdminSettings,
           ...parsed,
+          // Never auto-enable Mega Bonus, Spin Wheel, or Flash Banner from offline/local cache on boot;
+          // wait for live Firebase settings/admin sync or explicit Admin Panel activation.
+          spinEnabled: false,
+          megaBonusEnabled: false,
+          flashBannerEnabled: false,
           adminPassword: activePassword,
           payoutTimingNotice: parsed.payoutTimingNotice || defaultAdminSettings.payoutTimingNotice || 'Avg. Payout: Within 24hr',
           withdrawalDaysNotice: parsed.withdrawalDaysNotice || defaultAdminSettings.withdrawalDaysNotice,
@@ -1175,25 +1404,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
-  // Save changes to localStorage - only write auth session if logged in
+  // Save changes to localStorage - prioritize active user profile & transaction history so quota never drops them
   useEffect(() => {
-    try {
-      if (isLoggedIn && user && (user.mobile || user.name)) {
-        localStorage.setItem('taskvibe_user', JSON.stringify(user));
-        localStorage.setItem('taskvibe_auth', 'true');
-        if (user.mobile) {
-          localStorage.setItem('taskvibe_active_mobile', normalizeMobile(user.mobile));
-        }
+    if (isLoggedIn && user && (user.mobile || user.name)) {
+      const userWithTxs = {
+        ...user,
+        transactions,
+      };
+      safeSetLocalStorage('taskvibe_user', JSON.stringify(userWithTxs), 'critical');
+      safeSetLocalStorage('taskvibe_auth', 'true', 'critical');
+      if (user.mobile) {
+        safeSetLocalStorage('taskvibe_active_mobile', normalizeMobile(user.mobile), 'critical');
       }
-      localStorage.setItem('taskvibe_txs', JSON.stringify(transactions));
-      localStorage.setItem('taskvibe_tasks', JSON.stringify(tasks));
-      localStorage.setItem('taskvibe_surveys', JSON.stringify(surveys));
-      localStorage.setItem('taskvibe_submissions', JSON.stringify(taskSubmissions));
-      localStorage.setItem('taskvibe_payment_deposits', JSON.stringify(paymentDeposits));
-    } catch (e) {
-      console.warn('Storage failed', e);
+      safeSetLocalStorage('taskvibe_txs', JSON.stringify(transactions), 'critical');
     }
-  }, [user, isLoggedIn, transactions, tasks, surveys, taskSubmissions, paymentDeposits]);
+    safeSetLocalStorage('taskvibe_submissions', JSON.stringify(stripOversizedScreenshots(taskSubmissions)), 'secondary');
+    safeSetLocalStorage('taskvibe_payment_deposits', JSON.stringify(stripOversizedScreenshots(paymentDeposits)), 'secondary');
+  }, [user, isLoggedIn, transactions, taskSubmissions, paymentDeposits]);
 
   // Synchronize user profile & balance to Firestore cloud database
   const syncUserToFirestore = async (
@@ -1224,29 +1451,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const usersCol = collection(db, 'users');
       const unsubscribe = onSnapshot(
         usersCol,
+        { includeMetadataChanges: true },
         (snapshot) => {
+          const isFromOfflineCache = snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
           const cloudUsers: RegisteredUserAccount[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as RegisteredUserAccount;
-            if (!data.mobile && docSnap.id && /^\d{10}$/.test(docSnap.id)) {
-              data.mobile = `+91 ${docSnap.id}`;
+            if (!data.mobile && docSnap.id && /\d{10}/.test(docSnap.id)) {
+              const cleanDocMob = normalizeMobile(docSnap.id);
+              if (cleanDocMob.length === 10) {
+                data.mobile = `+91 ${cleanDocMob}`;
+              }
             }
             if (!data.referralCode && (data.mobile || docSnap.id)) {
               const cleanM = normalizeMobile(data.mobile || docSnap.id);
               data.referralCode = cleanM.length >= 6 ? `ZT${cleanM.slice(-6)}` : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
-              if (cleanM) {
+              if (cleanM && !isFromOfflineCache) {
                 setDoc(doc(db, 'users', cleanM), { referralCode: data.referralCode }, { merge: true }).catch(() => {});
               }
             }
             cloudUsers.push(data);
           });
-          // Authoritative sync: Firestore is the master source of truth
-          setRegisteredUsers(cloudUsers);
-          try {
-            localStorage.setItem('taskvibe_registered_users', JSON.stringify(cloudUsers));
-          } catch {}
 
-          // Real-time synchronization for currently active user
+          if (cloudUsers.length > 0) {
+            setRegisteredUsers(cloudUsers);
+            const activeMobForCompact = localStorage.getItem('taskvibe_active_mobile');
+            safeSetLocalStorage(
+              'taskvibe_registered_users',
+              JSON.stringify(compactRegisteredUsersForStorage(cloudUsers, activeMobForCompact)),
+              'secondary'
+            );
+          }
+
+          // Real-time synchronization for currently active user (never wipe session or history when offline/missing)
           try {
             const activeMob = localStorage.getItem('taskvibe_active_mobile');
             const authVal = localStorage.getItem('taskvibe_auth');
@@ -1258,67 +1495,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 hasInitialUserCloudSyncRef.current = true;
                 skipNextFirestorePushRef.current = true;
                 setUser((curr) => {
+                  const mergedSelf = mergeUserPreservingMembershipAndHistory(curr, cloudSelf, isFromOfflineCache);
                   if (
-                    curr.balance === cloudSelf.balance &&
-                    curr.vipLevel === cloudSelf.vipLevel &&
-                    curr.vipTag === cloudSelf.vipTag &&
-                    curr.referralCode === cloudSelf.referralCode &&
-                    curr.referredBy === cloudSelf.referredBy &&
-                    curr.freeTrialOverride === cloudSelf.freeTrialOverride &&
-                    curr.totalEarned === cloudSelf.totalEarned &&
-                    curr.todayVideosWatched === cloudSelf.todayVideosWatched &&
-                    curr.isBlocked === cloudSelf.isBlocked &&
-                    curr.name === cloudSelf.name &&
-                    curr.email === cloudSelf.email &&
-                    curr.upiId === cloudSelf.upiId &&
-                    curr.bankName === cloudSelf.bankName &&
-                    curr.bankAccountNumber === cloudSelf.bankAccountNumber &&
-                    curr.bankIfsc === cloudSelf.bankIfsc &&
-                    curr.bankAccountHolder === cloudSelf.bankAccountHolder &&
-                    curr.password === cloudSelf.password &&
-                    curr.withdrawn === cloudSelf.withdrawn &&
-                    curr.referralEarnings === cloudSelf.referralEarnings &&
-                    curr.teamTaskEarnings === cloudSelf.teamTaskEarnings &&
-                    curr.dailySpinsUsed === cloudSelf.dailySpinsUsed &&
-                    curr.lastSpinDate === cloudSelf.lastSpinDate &&
-                    curr.claimedMegaBonusAt === cloudSelf.claimedMegaBonusAt &&
-                    JSON.stringify(curr.scratchCards || []) === JSON.stringify(cloudSelf.scratchCards || []) &&
-                    JSON.stringify(curr.completedCustomTasks || []) === JSON.stringify(cloudSelf.completedCustomTasks || []) &&
-                    JSON.stringify(curr.purchasedPlanIds || []) === JSON.stringify(cloudSelf.purchasedPlanIds || [])
+                    curr.balance === mergedSelf.balance &&
+                    curr.vipLevel === mergedSelf.vipLevel &&
+                    curr.vipTag === mergedSelf.vipTag &&
+                    curr.referralCode === mergedSelf.referralCode &&
+                    curr.referredBy === mergedSelf.referredBy &&
+                    curr.freeTrialOverride === mergedSelf.freeTrialOverride &&
+                    curr.totalEarned === mergedSelf.totalEarned &&
+                    curr.todayVideosWatched === mergedSelf.todayVideosWatched &&
+                    curr.isBlocked === mergedSelf.isBlocked &&
+                    curr.name === mergedSelf.name &&
+                    curr.email === mergedSelf.email &&
+                    curr.upiId === mergedSelf.upiId &&
+                    curr.bankName === mergedSelf.bankName &&
+                    curr.bankAccountNumber === mergedSelf.bankAccountNumber &&
+                    curr.bankIfsc === mergedSelf.bankIfsc &&
+                    curr.bankAccountHolder === mergedSelf.bankAccountHolder &&
+                    curr.password === mergedSelf.password &&
+                    curr.withdrawn === mergedSelf.withdrawn &&
+                    curr.referralEarnings === mergedSelf.referralEarnings &&
+                    curr.teamTaskEarnings === mergedSelf.teamTaskEarnings &&
+                    curr.dailySpinsUsed === mergedSelf.dailySpinsUsed &&
+                    curr.lastSpinDate === mergedSelf.lastSpinDate &&
+                    curr.claimedMegaBonusAt === mergedSelf.claimedMegaBonusAt &&
+                    JSON.stringify(curr.scratchCards || []) === JSON.stringify(mergedSelf.scratchCards || []) &&
+                    JSON.stringify(curr.completedCustomTasks || []) === JSON.stringify(mergedSelf.completedCustomTasks || []) &&
+                    JSON.stringify(curr.purchasedPlanIds || []) === JSON.stringify(mergedSelf.purchasedPlanIds || [])
                   ) {
                     return curr;
                   }
-                  const mergedSelf = {
-                    ...curr,
-                    ...cloudSelf,
-                  };
-                  try {
-                    localStorage.setItem('taskvibe_user', JSON.stringify(mergedSelf));
-                  } catch {}
+                  safeSetLocalStorage('taskvibe_user', JSON.stringify(mergedSelf), 'critical');
                   return mergedSelf;
                 });
-                if (cloudSelf.transactions && Array.isArray(cloudSelf.transactions)) {
+                if (Array.isArray(cloudSelf.transactions)) {
                   setTransactions((prev) => {
-                    if (prev.length === cloudSelf.transactions!.length && JSON.stringify(prev) === JSON.stringify(cloudSelf.transactions)) {
+                    const nextTxs = isFromOfflineCache
+                      ? mergeTransactionArrays(prev, cloudSelf.transactions)
+                      : cloudSelf.transactions!;
+                    if (prev.length === nextTxs.length && JSON.stringify(prev) === JSON.stringify(nextTxs)) {
                       return prev;
                     }
-                    try {
-                      localStorage.setItem('taskvibe_txs', JSON.stringify(cloudSelf.transactions));
-                    } catch {}
-                    return cloudSelf.transactions!;
+                    safeSetLocalStorage('taskvibe_txs', JSON.stringify(nextTxs), 'critical');
+                    return nextTxs;
                   });
                 }
-              } else if (!snapshot.metadata.fromCache) {
-                // If user was deleted from Cloud Firestore: log them out completely and clear local data
-                setUser(emptyUser);
-                setTransactions([]);
-                setIsLoggedIn(false);
-                try {
-                  localStorage.removeItem('taskvibe_auth');
-                  localStorage.removeItem('taskvibe_active_mobile');
-                  localStorage.removeItem('taskvibe_user');
-                  localStorage.removeItem('taskvibe_txs');
-                } catch {}
               }
             }
           } catch (err) {
@@ -1374,18 +1596,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isLoggedIn]);
 
-  // Real-time listener: sync deposits (all for admin, or only current user's deposits to save Firestore quota)
+  // Real-time listener: sync deposits (all for admin, or all mobile formats of current user)
   useEffect(() => {
     if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
     try {
+      const mobileVariants = getMobileVariants(user.mobile);
       const depositsQuery =
         currentScreen === 'admin'
           ? collection(db, 'deposits')
+          : mobileVariants.length > 0
+          ? query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants))
           : query(collection(db, 'deposits'), where('userMobile', '==', user.mobile));
       const unsubscribe = onSnapshot(
         depositsQuery,
+        { includeMetadataChanges: true },
         (snapshot) => {
-          setIsCloudConnected(true);
+          const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          const isFromOfflineCache = snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites;
+          if (!isBrowserOffline && !isFromOfflineCache) {
+            setIsCloudConnected(true);
+          }
           const cloudList: PaymentDeposit[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as PaymentDeposit;
@@ -1427,13 +1657,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             } catch {}
 
             setPaymentDeposits(cloudList);
-            try {
-              localStorage.setItem('taskvibe_payment_deposits', JSON.stringify(cloudList));
-            } catch (storageErr) {
-              console.warn('LocalStorage deposits cache limit reached:', storageErr);
-            }
+            safeSetLocalStorage(
+              'taskvibe_payment_deposits',
+              JSON.stringify(stripOversizedScreenshots(cloudList)),
+              'secondary'
+            );
 
-            // Immediately reflect approved or rejected deposits in local transactions
+            // Immediately reflect approved or rejected deposits in local transactions while preserving full Admin reasons
             setTransactions((prevTxs) =>
               prevTxs.map((tx) => {
                 const dep = cloudList.find(
@@ -1442,21 +1672,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     (tx.utrNumber && d.utrNumber && d.utrNumber.trim().toLowerCase() === tx.utrNumber.trim().toLowerCase())
                 );
                 if (dep) {
-                  if (dep.status === 'approved' && tx.status !== 'verified') {
-                    return {
-                      ...tx,
-                      status: 'verified' as const,
-                      title: dep.depositType === 'plan_purchase'
-                        ? `VIP Level ${dep.planLevel} (Approved & Active)`
-                        : `Wallet Deposit (Approved +₹${dep.bonus || 0} Bonus)`,
-                      note: `Approved by Admin Panel on ${new Date().toLocaleDateString('en-IN')}`,
-                    };
-                  } else if (dep.status === 'rejected' && tx.status !== 'failed') {
-                    return {
-                      ...tx,
-                      status: 'failed' as const,
-                      note: `Rejected: ${dep.rejectionReason || 'Invalid proof'}`,
-                    };
+                  if (dep.status === 'approved') {
+                    const desiredNote = dep.approvalReason
+                      ? `Approved: ${dep.approvalReason}`
+                      : tx.note && (tx.note.startsWith('Approved:') || tx.note.startsWith('Approved by Admin'))
+                      ? tx.note
+                      : `Approved by Admin Panel on ${new Date().toLocaleDateString('en-IN')}`;
+                    if (tx.status !== 'verified' || (dep.approvalReason && tx.note !== desiredNote)) {
+                      return {
+                        ...tx,
+                        status: 'verified' as const,
+                        title: dep.depositType === 'plan_purchase'
+                          ? `VIP Level ${dep.planLevel} (Approved & Active)`
+                          : `Wallet Deposit (Approved +₹${dep.bonus || 0} Bonus)`,
+                        note: desiredNote,
+                      };
+                    }
+                  } else if (dep.status === 'rejected') {
+                    const desiredRejectNote = `Rejected: ${dep.rejectionReason || 'Invalid proof'}`;
+                    const cleanedTitle = (tx.title || '')
+                      .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+                      .replace(/\s*\(Pending\)/gi, ' (Rejected)');
+                    if (tx.status !== 'failed' || tx.note !== desiredRejectNote || tx.title !== cleanedTitle) {
+                      return {
+                        ...tx,
+                        status: 'failed' as const,
+                        title: cleanedTitle,
+                        note: desiredRejectNote,
+                      };
+                    }
                   }
                 }
                 return tx;
@@ -1475,13 +1719,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentScreen, isLoggedIn, user.mobile]);
 
-  // Real-time listener: sync support tickets (all for admin, or only current user's tickets)
+  // Real-time listener: sync support tickets (all for admin, or all mobile formats of current user)
   useEffect(() => {
     if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
     try {
+      const mobileVariants = getMobileVariants(user.mobile);
       const ticketsQuery =
         currentScreen === 'admin'
           ? collection(db, 'support_tickets')
+          : mobileVariants.length > 0
+          ? query(collection(db, 'support_tickets'), where('userMobile', 'in', mobileVariants))
           : query(collection(db, 'support_tickets'), where('userMobile', '==', user.mobile));
       const unsubscribe = onSnapshot(
         ticketsQuery,
@@ -1496,9 +1743,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (cloudList.length > 0) {
             cloudList.sort((a, b) => b.id.localeCompare(a.id));
             setSupportTickets(cloudList);
-            try {
-              localStorage.setItem('zorotask_support_tickets', JSON.stringify(cloudList));
-            } catch {}
+            safeSetLocalStorage('zorotask_support_tickets', JSON.stringify(cloudList), 'secondary');
           }
         },
         (error) => {
@@ -1573,7 +1818,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const settingsDocRef = doc(db, 'settings', 'admin');
       const unsubscribe = onSnapshot(
         settingsDocRef,
+        { includeMetadataChanges: true },
         (docSnap) => {
+          const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          const isFromOfflineCache = docSnap.metadata.fromCache && !docSnap.metadata.hasPendingWrites;
+          if (isBrowserOffline || isFromOfflineCache) {
+            setIsCloudConnected(false);
+            setAdminSettings((prev) => ({
+              ...prev,
+              spinEnabled: false,
+              megaBonusEnabled: false,
+              flashBannerEnabled: false,
+            }));
+            // Allow cached VIP plans to stay updated offline without enabling promo flags
+            if (docSnap.exists()) {
+              const cachedSettings = docSnap.data() as AdminSettings;
+              if (
+                Array.isArray(cachedSettings.plans) &&
+                cachedSettings.plans.length > 0 &&
+                cachedSettings.plansLockedRevision === PLANS_LOCK_REVISION
+              ) {
+                const sorted = sanitizePlansList(cachedSettings.plans);
+                setPlans(sorted);
+              }
+            }
+            return;
+          }
           setIsCloudConnected(true);
           if (docSnap.exists()) {
             const cloudSettings = docSnap.data() as AdminSettings;
@@ -1583,6 +1853,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : cloudSettings.adminPassword;
             const mergedSettings = {
               ...cloudSettings,
+              spinEnabled: cloudSettings.spinEnabled === true,
+              megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
+              flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
               adminPassword: activePassword,
               payoutTimingNotice: cloudSettings.payoutTimingNotice || 'Avg. Payout: Within 24hr',
               withdrawalDaysNotice: cloudSettings.withdrawalDaysNotice || defaultAdminSettings.withdrawalDaysNotice,
@@ -1611,10 +1884,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ? sorted.find((p) => p.id === prev.id || p.level === prev.level) || sorted[1] || sorted[0]
                   : sorted[1] || sorted[0]
               );
-              try {
-                localStorage.setItem('taskvibe_plans', JSON.stringify(sorted));
-                localStorage.setItem('zorotask_plans_lock_rev', PLANS_LOCK_REVISION);
-              } catch {}
+              safeSetLocalStorage('taskvibe_plans', JSON.stringify(sorted), 'secondary');
+              safeSetLocalStorage('zorotask_plans_lock_rev', PLANS_LOCK_REVISION, 'secondary');
               // Auto-heal Firestore immediately if duplicate level/price plans somehow existed in cloudSettings.plans
               if (sorted.length !== cloudSettings.plans.length) {
                 setDoc(
@@ -1629,9 +1900,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...prev,
               ...mergedSettings,
             }));
-            try {
-              localStorage.setItem('taskvibe_admin_settings', JSON.stringify(mergedSettings));
-            } catch {}
+            safeSetLocalStorage('taskvibe_admin_settings', JSON.stringify(mergedSettings), 'secondary');
             // Sync persisted payment gateway credentials from Firestore to backend server
             if (mergedSettings.drampayMerchantId && mergedSettings.drampaySecretKey) {
               fetch('/api/drampay/config', {
@@ -1658,11 +1927,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         (error) => {
           console.warn('Firestore settings onSnapshot warning:', error);
+          setIsCloudConnected(false);
+          setAdminSettings((prev) => ({
+            ...prev,
+            spinEnabled: false,
+            megaBonusEnabled: false,
+            flashBannerEnabled: false,
+          }));
         }
       );
-      return () => unsubscribe();
+
+      const handleOffline = () => {
+        setIsCloudConnected(false);
+        setAdminSettings((prev) => ({
+          ...prev,
+          spinEnabled: false,
+          megaBonusEnabled: false,
+          flashBannerEnabled: false,
+        }));
+      };
+      const handleOnline = async () => {
+        try {
+          const snap = await getDocFromServer(settingsDocRef);
+          setIsCloudConnected(true);
+          if (snap.exists()) {
+            const cloudSettings = snap.data() as AdminSettings;
+            setAdminSettings((prev) => ({
+              ...prev,
+              ...cloudSettings,
+              spinEnabled: cloudSettings.spinEnabled === true,
+              megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
+              flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
+            }));
+          }
+        } catch {
+          setIsCloudConnected(false);
+          setAdminSettings((prev) => ({
+            ...prev,
+            spinEnabled: false,
+            megaBonusEnabled: false,
+            flashBannerEnabled: false,
+          }));
+        }
+      };
+      window.addEventListener('offline', handleOffline);
+      window.addEventListener('online', handleOnline);
+
+      return () => {
+        unsubscribe();
+        window.removeEventListener('offline', handleOffline);
+        window.removeEventListener('online', handleOnline);
+      };
     } catch (err) {
       console.warn('Could not attach Firestore settings listener:', err);
+      setIsCloudConnected(false);
+      setAdminSettings((prev) => ({
+        ...prev,
+        spinEnabled: false,
+        megaBonusEnabled: false,
+        flashBannerEnabled: false,
+      }));
     }
   }, []);
 
@@ -1731,13 +2055,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ensureDefaultSettingsInFirestore();
   }, []);
 
-  // Real-time listener: sync Task Submissions (all for admin, or only current user's submissions)
+  // Real-time listener: sync Task Submissions (all for admin, or all mobile formats of current user)
   useEffect(() => {
     if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
     try {
+      const mobileVariants = getMobileVariants(user.mobile);
       const subsQuery =
         currentScreen === 'admin'
           ? collection(db, 'task_submissions')
+          : mobileVariants.length > 0
+          ? query(collection(db, 'task_submissions'), where('userMobile', 'in', mobileVariants))
           : query(collection(db, 'task_submissions'), where('userMobile', '==', user.mobile));
       const unsubscribe = onSnapshot(
         subsQuery,
@@ -1749,9 +2076,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
           if (list.length > 0) {
             setTaskSubmissions(list);
-            try {
-              localStorage.setItem('taskvibe_submissions', JSON.stringify(list));
-            } catch {}
+            safeSetLocalStorage(
+              'taskvibe_submissions',
+              JSON.stringify(stripOversizedScreenshots(list)),
+              'secondary'
+            );
           }
         },
         (err) => console.warn('Submissions snapshot err', err)
@@ -1856,57 +2185,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const userDocRef = doc(db, 'users', cleanMobile);
       const unsubscribe = onSnapshot(
         userDocRef,
+        { includeMetadataChanges: true },
         (docSnap) => {
           hasInitialUserCloudSyncRef.current = true;
+          const isFromOfflineCache = docSnap.metadata.fromCache && !docSnap.metadata.hasPendingWrites;
           if (docSnap.exists()) {
             const cloudData = docSnap.data() as RegisteredUserAccount;
             skipNextFirestorePushRef.current = true;
             setUser((curr) => {
+              const merged = mergeUserPreservingMembershipAndHistory(curr, cloudData, isFromOfflineCache);
               if (
-                curr.balance === cloudData.balance &&
-                curr.vipLevel === cloudData.vipLevel &&
-                curr.vipTag === cloudData.vipTag &&
-                curr.referralCode === cloudData.referralCode &&
-                curr.referredBy === cloudData.referredBy &&
-                curr.freeTrialOverride === cloudData.freeTrialOverride &&
-                curr.totalEarned === cloudData.totalEarned &&
-                curr.todayVideosWatched === cloudData.todayVideosWatched &&
-                curr.isBlocked === cloudData.isBlocked &&
-                curr.name === cloudData.name &&
-                curr.email === cloudData.email &&
-                curr.upiId === cloudData.upiId &&
-                curr.bankName === cloudData.bankName &&
-                curr.bankAccountNumber === cloudData.bankAccountNumber &&
-                curr.bankIfsc === cloudData.bankIfsc &&
-                curr.bankAccountHolder === cloudData.bankAccountHolder &&
-                curr.password === cloudData.password &&
-                curr.withdrawn === cloudData.withdrawn &&
-                curr.referralEarnings === cloudData.referralEarnings &&
-                curr.teamTaskEarnings === cloudData.teamTaskEarnings &&
-                curr.dailySpinsUsed === cloudData.dailySpinsUsed &&
-                curr.lastSpinDate === cloudData.lastSpinDate &&
-                curr.claimedMegaBonusAt === cloudData.claimedMegaBonusAt &&
-                JSON.stringify(curr.scratchCards || []) === JSON.stringify(cloudData.scratchCards || []) &&
-                JSON.stringify(curr.completedCustomTasks || []) === JSON.stringify(cloudData.completedCustomTasks || []) &&
-                JSON.stringify(curr.purchasedPlanIds || []) === JSON.stringify(cloudData.purchasedPlanIds || [])
+                curr.balance === merged.balance &&
+                curr.vipLevel === merged.vipLevel &&
+                curr.vipTag === merged.vipTag &&
+                curr.referralCode === merged.referralCode &&
+                curr.referredBy === merged.referredBy &&
+                curr.freeTrialOverride === merged.freeTrialOverride &&
+                curr.totalEarned === merged.totalEarned &&
+                curr.todayVideosWatched === merged.todayVideosWatched &&
+                curr.isBlocked === merged.isBlocked &&
+                curr.name === merged.name &&
+                curr.email === merged.email &&
+                curr.upiId === merged.upiId &&
+                curr.bankName === merged.bankName &&
+                curr.bankAccountNumber === merged.bankAccountNumber &&
+                curr.bankIfsc === merged.bankIfsc &&
+                curr.bankAccountHolder === merged.bankAccountHolder &&
+                curr.password === merged.password &&
+                curr.withdrawn === merged.withdrawn &&
+                curr.referralEarnings === merged.referralEarnings &&
+                curr.teamTaskEarnings === merged.teamTaskEarnings &&
+                curr.dailySpinsUsed === merged.dailySpinsUsed &&
+                curr.lastSpinDate === merged.lastSpinDate &&
+                curr.claimedMegaBonusAt === merged.claimedMegaBonusAt &&
+                JSON.stringify(curr.scratchCards || []) === JSON.stringify(merged.scratchCards || []) &&
+                JSON.stringify(curr.completedCustomTasks || []) === JSON.stringify(merged.completedCustomTasks || []) &&
+                JSON.stringify(curr.purchasedPlanIds || []) === JSON.stringify(merged.purchasedPlanIds || [])
               ) {
                 return curr;
               }
-              const merged = { ...curr, ...cloudData };
-              try {
-                localStorage.setItem('taskvibe_user', JSON.stringify(merged));
-              } catch {}
+              safeSetLocalStorage('taskvibe_user', JSON.stringify(merged), 'critical');
               return merged;
             });
-            if (cloudData.transactions && Array.isArray(cloudData.transactions)) {
+            if (Array.isArray(cloudData.transactions)) {
               setTransactions((prev) => {
-                if (prev.length === cloudData.transactions!.length && JSON.stringify(prev) === JSON.stringify(cloudData.transactions)) {
+                const nextTxs = isFromOfflineCache
+                  ? mergeTransactionArrays(prev, cloudData.transactions)
+                  : cloudData.transactions!;
+                if (prev.length === nextTxs.length && JSON.stringify(prev) === JSON.stringify(nextTxs)) {
                   return prev;
                 }
-                try {
-                  localStorage.setItem('taskvibe_txs', JSON.stringify(cloudData.transactions));
-                } catch {}
-                return cloudData.transactions!;
+                safeSetLocalStorage('taskvibe_txs', JSON.stringify(nextTxs), 'critical');
+                return nextTxs;
               });
             }
           }
@@ -1921,7 +2251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isLoggedIn, user?.mobile]);
 
-  // Keep registered users list synchronized with current user in local cache without recursive network calls
+  // Keep registered users list synchronized with current user in local cache (inserting if missing)
   useEffect(() => {
     if (isLoggedIn && user && user.mobile) {
       const cleanMobile = normalizeMobile(user.mobile);
@@ -1933,11 +2263,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (
               current.balance === user.balance &&
               current.vipLevel === user.vipLevel &&
+              current.vipTag === user.vipTag &&
               current.name === user.name &&
               current.email === user.email &&
               current.upiId === user.upiId &&
+              current.password === user.password &&
+              current.isBlocked === user.isBlocked &&
               current.totalEarned === user.totalEarned &&
               current.todayVideosWatched === user.todayVideosWatched &&
+              JSON.stringify(current.purchasedPlanIds || []) === JSON.stringify(user.purchasedPlanIds || []) &&
               (current.transactions?.length || 0) === transactions.length
             ) {
               return prev;
@@ -1948,18 +2282,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...user,
               transactions,
             };
-            try {
-              localStorage.setItem('taskvibe_registered_users', JSON.stringify(nextList));
-            } catch (err) {
-              console.warn(err);
-            }
+            safeSetLocalStorage(
+              'taskvibe_registered_users',
+              JSON.stringify(compactRegisteredUsersForStorage(nextList, cleanMobile)),
+              'secondary'
+            );
             return nextList;
           }
-          return prev;
+          const newEntry: RegisteredUserAccount = {
+            ...(user as RegisteredUserAccount),
+            password: user.password || cleanMobile.slice(-6),
+            joinedDate: user.joinedDate || new Date().toLocaleDateString('en-IN'),
+            transactions,
+          };
+          const nextList = [newEntry, ...prev];
+          safeSetLocalStorage(
+            'taskvibe_registered_users',
+            JSON.stringify(compactRegisteredUsersForStorage(nextList, cleanMobile)),
+            'secondary'
+          );
+          return nextList;
         });
       }
     }
-  }, [user?.balance, user?.vipLevel, user?.totalEarned, user?.name, user?.email, user?.upiId, user?.todayVideosWatched, user?.mobile, transactions.length, isLoggedIn]);
+  }, [
+    user?.balance,
+    user?.vipLevel,
+    user?.vipTag,
+    user?.purchasedPlanIds,
+    user?.totalEarned,
+    user?.name,
+    user?.email,
+    user?.upiId,
+    user?.password,
+    user?.isBlocked,
+    user?.todayVideosWatched,
+    user?.mobile,
+    transactions.length,
+    isLoggedIn,
+  ]);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -2410,20 +2771,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentScreen(targetScreen);
   };
 
+  // Resilient Firestore user lookup: matches canonical 10-digit ID, +91/0 doc IDs, mobile field variants, or collection scan
+  const findUserDocInFirestore = async (
+    rawMobile: string,
+    preferServer = false
+  ): Promise<{ data: RegisteredUserAccount; docId: string; fromCache: boolean } | null> => {
+    const cleanMobile = normalizeMobile(rawMobile);
+    if (!cleanMobile || cleanMobile.length < 10) return null;
+
+    const tryGetDoc = async (docId: string) => {
+      const ref = doc(db, 'users', docId);
+      if (preferServer) {
+        try {
+          return await getDocFromServer(ref);
+        } catch {}
+      }
+      return await getDoc(ref);
+    };
+
+    const candidateDocIds = [
+      cleanMobile,
+      `+91${cleanMobile}`,
+      `+91 ${cleanMobile}`,
+      `91${cleanMobile}`,
+      `0${cleanMobile}`,
+    ];
+    for (const cid of candidateDocIds) {
+      try {
+        const snap = await tryGetDoc(cid);
+        if (snap.exists()) {
+          const data = snap.data() as RegisteredUserAccount;
+          if (!data.mobile) data.mobile = `+91 ${cleanMobile}`;
+          if (cid !== cleanMobile) {
+            setDoc(doc(db, 'users', cleanMobile), cleanFirestoreData(data), { merge: true }).catch(() => {});
+          }
+          return { data, docId: snap.id, fromCache: snap.metadata.fromCache };
+        }
+      } catch {}
+    }
+
+    try {
+      const variants = getMobileVariants(cleanMobile);
+      const q = query(collection(db, 'users'), where('mobile', 'in', variants), limit(1));
+      const qSnap = preferServer
+        ? await getDocsFromServer(q).catch(() => getDocs(q))
+        : await getDocs(q);
+      if (!qSnap.empty) {
+        const d = qSnap.docs[0];
+        const data = d.data() as RegisteredUserAccount;
+        if (!data.mobile) data.mobile = `+91 ${cleanMobile}`;
+        if (d.id !== cleanMobile) {
+          setDoc(doc(db, 'users', cleanMobile), cleanFirestoreData(data), { merge: true }).catch(() => {});
+        }
+        return { data, docId: d.id, fromCache: d.metadata.fromCache };
+      }
+    } catch {}
+
+    try {
+      const allSnap = preferServer
+        ? await getDocsFromServer(collection(db, 'users')).catch(() => getDocs(collection(db, 'users')))
+        : await getDocs(collection(db, 'users'));
+      for (const d of allSnap.docs) {
+        const data = d.data() as RegisteredUserAccount;
+        if (normalizeMobile(data?.mobile || d.id) === cleanMobile) {
+          if (!data.mobile) data.mobile = `+91 ${cleanMobile}`;
+          if (d.id !== cleanMobile) {
+            setDoc(doc(db, 'users', cleanMobile), cleanFirestoreData(data), { merge: true }).catch(() => {});
+          }
+          return { data, docId: d.id, fromCache: allSnap.metadata.fromCache };
+        }
+      }
+    } catch {}
+
+    return null;
+  };
+
   const checkPhoneExistsInFirestore = async (m: string): Promise<boolean> => {
     const clean = normalizeMobile(m);
     if (!clean || clean.length < 10) return false;
     try {
-      const snap = await getDocFromServer(doc(db, 'users', clean));
-      return snap.exists();
-    } catch {
-      try {
-        const snap = await getDoc(doc(db, 'users', clean));
-        if (snap.exists()) return true;
-      } catch {}
-      // When offline or on slow network, gracefully fall back to local registered users
-      return registeredUsers.some((u) => normalizeMobile(u.mobile) === clean);
-    }
+      const found = await findUserDocInFirestore(clean, true);
+      if (found) return true;
+    } catch {}
+    return registeredUsers.some((u) => normalizeMobile(u.mobile) === clean);
   };
 
   const login = async (mobile: string, pass: string): Promise<boolean> => {
@@ -2436,65 +2866,126 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('⚠️ Please enter a valid 10-digit mobile number');
       return false;
     }
+    const trimmedInputPass = String(pass).trim();
 
-    // Check local registered users / storage first to support offline & slow networks
-    const localUserMatch =
-      registeredUsers.find((u) => normalizeMobile(u.mobile) === cleanMobile) ||
-      (() => {
-        try {
-          const raw = localStorage.getItem('taskvibe_user');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && normalizeMobile(parsed.mobile) === cleanMobile) return parsed;
+    // Check local registered users & session storage first for offline / slow-network resilience
+    const localUserMatch: RegisteredUserAccount | null = (() => {
+      const fromList = registeredUsers.find((u) => normalizeMobile(u.mobile) === cleanMobile) || null;
+      let fromSavedUser: RegisteredUserAccount | null = null;
+      try {
+        const raw = localStorage.getItem('taskvibe_user');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && normalizeMobile(parsed.mobile) === cleanMobile) {
+            fromSavedUser = parsed;
           }
-        } catch {}
-        return null;
-      })();
+        }
+      } catch {}
+      let recoveredTxs: TransactionItem[] = [];
+      try {
+        const activeMob = localStorage.getItem('taskvibe_active_mobile');
+        if (normalizeMobile(activeMob) === cleanMobile) {
+          const rawTxs = localStorage.getItem('taskvibe_txs');
+          const parsedTxs = rawTxs ? JSON.parse(rawTxs) : [];
+          if (Array.isArray(parsedTxs)) recoveredTxs = parsedTxs;
+        }
+      } catch {}
 
-    // If account was already registered on this device, log in immediately without blocking on slow network
-    if (localUserMatch) {
-      if (localUserMatch.password && localUserMatch.password !== pass.trim()) {
-        showToast('❌ Incorrect password! Please enter the correct password.');
-        return false;
-      }
-      if (localUserMatch.isBlocked) {
-        showToast('⛔ Your account has been suspended by administration.');
-        return false;
-      }
+      const base = fromList && fromSavedUser
+        ? (mergeUserPreservingMembershipAndHistory(fromSavedUser, fromList, true) as RegisteredUserAccount)
+        : fromList || fromSavedUser;
+      if (!base) return null;
+      const bestTxs = mergeTransactionArrays(base.transactions, recoveredTxs);
+      return { ...base, transactions: bestTxs };
+    })();
 
-      setUser(localUserMatch);
-      setTransactions(localUserMatch.transactions || []);
+    const localStoredPass =
+      localUserMatch && localUserMatch.password !== undefined && localUserMatch.password !== null
+        ? String(localUserMatch.password).trim()
+        : '';
+    const localPasswordMatches = Boolean(
+      localUserMatch &&
+        (localStoredPass
+          ? localStoredPass === trimmedInputPass
+          : trimmedInputPass === cleanMobile.slice(-6))
+    );
+
+    const completeSessionLogin = (account: RegisteredUserAccount, fromCloudSync = false) => {
+      const accountTxs = Array.isArray(account.transactions) ? account.transactions : [];
+      const normalizedAccount: RegisteredUserAccount = {
+        ...account,
+        mobile: account.mobile || `+91 ${cleanMobile}`,
+        referralCode:
+          account.referralCode && account.referralCode.trim()
+            ? account.referralCode.trim()
+            : `ZT${cleanMobile.slice(-6)}`,
+        transactions: accountTxs,
+      };
+      setUser(normalizedAccount);
+      setTransactions(accountTxs);
       setIsLoggedIn(true);
       setCurrentScreen('home');
       setActiveTab('home');
       setHistoryStack(['home']);
 
+      setRegisteredUsers((prev) => {
+        const filtered = prev.filter((u) => normalizeMobile(u.mobile) !== cleanMobile);
+        const next = [normalizedAccount, ...filtered];
+        safeSetLocalStorage(
+          'taskvibe_registered_users',
+          JSON.stringify(compactRegisteredUsersForStorage(next, cleanMobile)),
+          'secondary'
+        );
+        return next;
+      });
+
+      safeSetLocalStorage('taskvibe_auth', 'true', 'critical');
+      safeSetLocalStorage('taskvibe_active_mobile', cleanMobile, 'critical');
+      safeSetLocalStorage('taskvibe_user', JSON.stringify(normalizedAccount), 'critical');
+      safeSetLocalStorage('taskvibe_txs', JSON.stringify(accountTxs), 'critical');
+      safeSetLocalStorage('taskvibe_last_registered_mobile', cleanMobile, 'secondary');
       try {
-        localStorage.setItem('taskvibe_auth', 'true');
-        localStorage.setItem('taskvibe_active_mobile', cleanMobile);
-        localStorage.setItem('taskvibe_user', JSON.stringify(localUserMatch));
-        localStorage.setItem('taskvibe_txs', JSON.stringify(localUserMatch.transactions || []));
-        localStorage.setItem('taskvibe_last_registered_mobile', cleanMobile);
         window.history.replaceState({ zorotask_app: true, screen: 'home' }, '', '#home');
-      } catch (e) {
-        console.warn(e);
+      } catch {}
+
+      showToast(
+        fromCloudSync
+          ? `✓ Login successful! Welcome back, ${normalizedAccount.name || 'User'}!`
+          : `✓ Welcome back, ${normalizedAccount.name || 'User'}!`
+      );
+    };
+
+    // If local password matches cleanly, log in immediately and sync cloud safely in background
+    if (localUserMatch && localPasswordMatches) {
+      if (localUserMatch.isBlocked) {
+        showToast('⛔ Your account has been suspended by administration.');
+        return false;
       }
 
-      showToast(`✓ Welcome back, ${localUserMatch.name || 'User'}!`);
+      completeSessionLogin(localUserMatch, false);
 
-      // Silently refresh fresh cloud data in background whenever network is ready (no error popups)
-      getDoc(doc(db, 'users', cleanMobile))
-        .then((snap) => {
-          if (snap.exists()) {
-            const fresh = snap.data() as RegisteredUserAccount;
+      findUserDocInFirestore(cleanMobile)
+        .then((found) => {
+          if (found) {
+            const fresh = found.data;
             if (!fresh.referralCode) {
               fresh.referralCode = cleanMobile.length >= 6 ? `ZT${cleanMobile.slice(-6)}` : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
               setDoc(doc(db, 'users', cleanMobile), { referralCode: fresh.referralCode }, { merge: true }).catch(() => {});
             }
-            setUser((curr) => ({ ...curr, ...fresh }));
-            if (fresh.transactions) setTransactions(fresh.transactions);
+            const isOfflineCache = found.fromCache || (typeof navigator !== 'undefined' && navigator.onLine === false);
+            setUser((curr) => {
+              const merged = mergeUserPreservingMembershipAndHistory(curr, fresh, isOfflineCache);
+              safeSetLocalStorage('taskvibe_user', JSON.stringify(merged), 'critical');
+              return merged;
+            });
+            if (Array.isArray(fresh.transactions)) {
+              setTransactions((prev) => {
+                const nextTxs = isOfflineCache ? mergeTransactionArrays(prev, fresh.transactions) : fresh.transactions!;
+                safeSetLocalStorage('taskvibe_txs', JSON.stringify(nextTxs), 'critical');
+                return nextTxs;
+              });
+            }
           } else {
-            // Push local user to Firestore so it is saved in cloud
             const cleaned = cleanFirestoreData(localUserMatch);
             setDoc(doc(db, 'users', cleanMobile), cleaned, { merge: true }).catch(() => {});
           }
@@ -2504,17 +2995,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     }
 
-    // Account not in local cache: connect to cloud database with timeout guard
-    let cloudSnap: any = null;
+    // Account not in local cache OR local password stale (e.g., reset remotely): query Firestore across all formats
+    let foundCloud: { data: RegisteredUserAccount; docId: string; fromCache: boolean } | null = null;
     try {
-      const userRef = doc(db, 'users', cleanMobile);
-      const getDocPromise = getDoc(userRef);
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Connection timeout')), 7000)
+      const lookupPromise = findUserDocInFirestore(cleanMobile, true);
+      const timeoutPromise = new Promise<null>((_, reject) =>
+        setTimeout(() => reject(new Error('Connection timeout')), 9000)
       );
-      cloudSnap = (await Promise.race([getDocPromise, timeoutPromise])) as any;
+      foundCloud = await Promise.race([lookupPromise, timeoutPromise]);
     } catch (err: any) {
       console.warn('Network slow/offline during login fetch:', err);
+      if (localUserMatch && localStoredPass && localStoredPass !== trimmedInputPass) {
+        showToast('❌ Incorrect password! Please enter the correct password.');
+        return false;
+      }
       showToast(
         err?.message?.includes('timeout')
           ? '⚠️ Server connection timed out. Please check your internet connection and retry.'
@@ -2523,23 +3017,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    if (!cloudSnap || !cloudSnap.exists()) {
+    if (!foundCloud || !foundCloud.data) {
+      if (localUserMatch) {
+        showToast('❌ Incorrect password! Please enter the correct password.');
+        return false;
+      }
       showToast(`❌ Account (+91 ${cleanMobile}) registered nahi hai.`);
       return false;
     }
 
-    const matched: RegisteredUserAccount = cloudSnap.data() as RegisteredUserAccount;
-    if (!matched) {
-      showToast(`❌ Account (+91 ${cleanMobile}) does not exist. Please click "Register Now" to create an account.`);
-      return false;
-    }
-
+    const matched: RegisteredUserAccount = foundCloud.data;
     if (!matched.referralCode) {
       matched.referralCode = cleanMobile.length >= 6 ? `ZT${cleanMobile.slice(-6)}` : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
       setDoc(doc(db, 'users', cleanMobile), { referralCode: matched.referralCode }, { merge: true }).catch(() => {});
     }
 
-    if (matched.password !== pass.trim()) {
+    const cloudStoredPass =
+      matched.password !== undefined && matched.password !== null && String(matched.password).trim() !== ''
+        ? String(matched.password).trim()
+        : cleanMobile.slice(-6);
+
+    if (cloudStoredPass !== trimmedInputPass) {
       showToast('❌ Incorrect password! Please enter the correct password.');
       return false;
     }
@@ -2549,36 +3047,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    // Successful login - load user's real balance, details, and transactions
-    setUser(matched);
-    setTransactions(matched.transactions || []);
-    setIsLoggedIn(true);
-    setCurrentScreen('home');
-    setActiveTab('home');
-    setHistoryStack(['home']);
+    const finalAccount: RegisteredUserAccount =
+      localUserMatch && foundCloud.fromCache
+        ? (mergeUserPreservingMembershipAndHistory(localUserMatch, matched, true) as RegisteredUserAccount)
+        : {
+            ...matched,
+            transactions: Array.isArray(matched.transactions)
+              ? matched.transactions
+              : localUserMatch?.transactions || [],
+          };
 
-    // Cache user locally for future offline and slow-network resilience
-    setRegisteredUsers((prev) => {
-      const filtered = prev.filter((u) => normalizeMobile(u.mobile) !== cleanMobile);
-      const next = [matched, ...filtered];
-      try {
-        localStorage.setItem('taskvibe_registered_users', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-
-    try {
-      localStorage.setItem('taskvibe_auth', 'true');
-      localStorage.setItem('taskvibe_active_mobile', cleanMobile);
-      localStorage.setItem('taskvibe_user', JSON.stringify(matched));
-      localStorage.setItem('taskvibe_txs', JSON.stringify(matched.transactions || []));
-      localStorage.setItem('taskvibe_last_registered_mobile', cleanMobile);
-      window.history.replaceState({ zorotask_app: true, screen: 'home' }, '', '#home');
-    } catch (e) {
-      console.warn(e);
-    }
-
-    showToast(`✓ Login successful! Welcome back, ${matched.name || 'User'}!`);
+    completeSessionLogin(finalAccount, true);
     return true;
   };
 
@@ -2591,16 +3070,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      const userRef = doc(db, 'users', cleanMobile);
-      const snap = await getDoc(userRef);
+      const foundCloud = await findUserDocInFirestore(cleanMobile, false);
       const localMatch = registeredUsers.find((u) => normalizeMobile(u.mobile) === cleanMobile);
 
-      if (!snap.exists() && !localMatch) {
+      if (!foundCloud && !localMatch) {
         showToast(`❌ Mobile number (+91 ${cleanMobile}) is not registered!`);
         return false;
       }
 
-      await setDoc(userRef, { password: trimmedPass }, { merge: true });
+      const canonicalRef = doc(db, 'users', cleanMobile);
+      await setDoc(canonicalRef, { password: trimmedPass }, { merge: true });
+      if (foundCloud && foundCloud.docId !== cleanMobile) {
+        await setDoc(doc(db, 'users', foundCloud.docId), { password: trimmedPass }, { merge: true }).catch(() => {});
+      }
     } catch (err) {
       console.warn('Firestore password reset update warning:', err);
     }
@@ -2609,11 +3091,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const next = prev.map((u) =>
         normalizeMobile(u.mobile) === cleanMobile ? { ...u, password: trimmedPass } : u
       );
-      try {
-        localStorage.setItem('taskvibe_registered_users', JSON.stringify(next));
-      } catch (e) {
-        console.warn(e);
-      }
+      safeSetLocalStorage(
+        'taskvibe_registered_users',
+        JSON.stringify(compactRegisteredUsersForStorage(next, cleanMobile)),
+        'secondary'
+      );
       return next;
     });
 
@@ -3082,22 +3564,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user.mobile) return;
     try {
       const cleanMobile = normalizeMobile(user.mobile);
-      const userRef = doc(db, 'users', cleanMobile);
-      const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        const cloudData = snap.data() as RegisteredUserAccount;
+      const found = await findUserDocInFirestore(cleanMobile);
+      if (found) {
+        const cloudData = found.data;
+        const isOfflineCache = found.fromCache || (typeof navigator !== 'undefined' && navigator.onLine === false);
         setUser((curr) => {
-          const merged = { ...curr, ...cloudData };
-          try {
-            localStorage.setItem('taskvibe_user', JSON.stringify(merged));
-          } catch {}
+          const merged = mergeUserPreservingMembershipAndHistory(curr, cloudData, isOfflineCache);
+          safeSetLocalStorage('taskvibe_user', JSON.stringify(merged), 'critical');
           return merged;
         });
-        if (cloudData.transactions && Array.isArray(cloudData.transactions)) {
-          setTransactions(cloudData.transactions);
-          try {
-            localStorage.setItem('taskvibe_txs', JSON.stringify(cloudData.transactions));
-          } catch {}
+        if (Array.isArray(cloudData.transactions)) {
+          setTransactions((prev) => {
+            const nextTxs = isOfflineCache ? mergeTransactionArrays(prev, cloudData.transactions) : cloudData.transactions!;
+            safeSetLocalStorage('taskvibe_txs', JSON.stringify(nextTxs), 'critical');
+            return nextTxs;
+          });
         }
       }
 
@@ -3106,9 +3587,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!usersSnap.empty) {
         const allUsers = usersSnap.docs.map((d) => d.data() as RegisteredUserAccount);
         setRegisteredUsers(allUsers);
-        try {
-          localStorage.setItem('taskvibe_registered_users', JSON.stringify(allUsers));
-        } catch {}
+        safeSetLocalStorage(
+          'taskvibe_registered_users',
+          JSON.stringify(compactRegisteredUsersForStorage(allUsers, cleanMobile)),
+          'secondary'
+        );
       }
 
       showToast('✓ Referral wallet & royalties synchronized from cloud database!');
@@ -3677,10 +4160,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const approvePaymentDeposit = async (
     depositId: string,
     overrideDeposit?: PaymentDeposit,
-    approvalSource?: string
+    approvalSource?: string,
+    customReason?: string
   ) => {
     if (!depositId || approvingDepositIdsRef.current.has(depositId)) return;
     approvingDepositIdsRef.current.add(depositId);
+    const cleanCustomReason = customReason ? customReason.trim() : '';
     try {
     let deposit = overrideDeposit || paymentDepositsRef.current.find((d) => d.id === depositId);
     let claimedAtomically = false;
@@ -3701,6 +4186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const claimedRecord = cleanFirestoreData({
           ...mergedDep,
           status: 'approved',
+          ...(cleanCustomReason ? { approvalReason: cleanCustomReason } : {}),
           creditedAt: Date.now(),
           creditedBy: approvalSource || 'client_approval',
         });
@@ -3729,6 +4215,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const approvedDepRecord: PaymentDeposit = {
       ...deposit,
       status: 'approved',
+      ...(cleanCustomReason ? { approvalReason: cleanCustomReason } : {}),
     };
     if (!claimedAtomically) {
       try {
@@ -3890,7 +4377,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : deposit.gateway === 'drampay'
             ? 'Verified Automatically via DramPay Gateway'
             : 'Approved by Admin Panel');
-        const approvedNote = `${resolvedSource} on ${new Date().toLocaleDateString('en-IN')}`;
+        const approvedNote = cleanCustomReason
+          ? `Approved: ${cleanCustomReason}`
+          : `${resolvedSource} on ${new Date().toLocaleDateString('en-IN')}`;
 
         let found = false;
         const updatedTxs = currentTxs.map((tx) => {
@@ -3993,14 +4482,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             title: isPlan
               ? `VIP Level ${targetLevel ?? deposit.planLevel ?? 1} (Approved & Active)`
               : `Wallet Deposit (Approved +₹${Number(deposit.bonus) || (adminSettingsRef.current?.addMoneyTiers?.find((t) => Number(t.amount) === Number(deposit.amount))?.bonus ?? 0)} Bonus)`,
-            note: `${
-              approvalSource ||
-              (deposit.gateway === 'qopay'
-                ? 'Verified Automatically via Payment Gateway'
-                : deposit.gateway === 'drampay'
-                ? 'Verified Automatically via DramPay Gateway'
-                : 'Approved by Admin Panel')
-            } on ${new Date().toLocaleDateString('en-IN')}`,
+            note: cleanCustomReason
+              ? `Approved: ${cleanCustomReason}`
+              : `${
+                  approvalSource ||
+                  (deposit.gateway === 'qopay'
+                    ? 'Verified Automatically via Payment Gateway'
+                    : deposit.gateway === 'drampay'
+                    ? 'Verified Automatically via DramPay Gateway'
+                    : 'Approved by Admin Panel')
+                } on ${new Date().toLocaleDateString('en-IN')}`,
           };
         }
         return tx;
@@ -4020,7 +4511,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const deposit = paymentDeposits.find((d) => d.id === depositId);
     if (!deposit) return;
 
-    const finalReason = reason || 'Invalid screenshot or UTR';
+    const finalReason = (reason || '').trim() || 'Invalid screenshot or UTR';
 
     // 1. Update in Firestore
     try {
@@ -4053,7 +4544,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return {
                 ...tx,
                 status: 'failed' as const,
-                note: `Rejected by Admin: ${finalReason}`,
+                title: (tx.title || '')
+                  .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+                  .replace(/\s*\(Pending\)/gi, ' (Rejected)'),
+                note: `Rejected: ${finalReason}`,
               };
             }
             return tx;
@@ -4077,7 +4571,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...tx,
             status: 'failed',
-            note: `Rejected by Admin: ${finalReason}`,
+            title: (tx.title || '')
+              .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+              .replace(/\s*\(Pending\)/gi, ' (Rejected)'),
+            note: `Rejected: ${finalReason}`,
           };
         }
         return tx;
@@ -4420,6 +4917,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const hasPaidPlan = (activeUserPlans || []).some((p) => p.level > 0);
+    const isFirebaseOffline = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    if (isFirebaseOffline && !hasPaidPlan) {
+      showToast('⚠️ Firebase is offline. Only users with an active purchased VIP plan can access tasks.');
+      navigate('member_plans');
+      return;
+    }
     if (!isFreeTrialActive && !hasPaidPlan) {
       showToast('⚠️ Your 2-day free trial has expired! Please activate a VIP plan to continue daily surveys and tasks.');
       navigate('member_plans');
@@ -4519,16 +5022,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (p) => p && typeof p.level === 'number' && p.level > 0 && purchasedIds.includes(p.id)
     );
 
-    // If legacy account has vipLevel > 0 and no explicit purchasedPlanIds array yet, include matching level plan
-    if (!hasExplicitList && typeof user.vipLevel === 'number' && user.vipLevel > 0) {
-      const legacyMatch = safePlans.find((p) => p && p.level === user.vipLevel);
-      if (legacyMatch && !validPurchased.some((vp) => vp.id === legacyMatch.id)) {
-        validPurchased.push(legacyMatch);
-      }
-    } else if (hasExplicitList && typeof user.vipLevel === 'number' && user.vipLevel > 0 && validPurchased.length === 0) {
-      const fallbackMatch = safePlans.find((p) => p && p.level === user.vipLevel);
-      if (fallbackMatch) {
-        validPurchased.push(fallbackMatch);
+    // Always ensure user's vipLevel > 0 also activates its matching VIP plan (even if purchasedPlanIds was incomplete)
+    if (typeof user.vipLevel === 'number' && user.vipLevel > 0) {
+      const levelMatch =
+        safePlans.find((p) => p && p.level === user.vipLevel) ||
+        safePlans.find((p) => p && p.id === `plan_lv${user.vipLevel}`);
+      if (levelMatch && !validPurchased.some((vp) => vp.level === levelMatch.level || vp.id === levelMatch.id)) {
+        validPurchased.push(levelMatch);
       }
     }
 
@@ -4543,15 +5043,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const sortedPurchased = dedupedPurchased;
     const level0FreePlan = safePlans.find((p) => p && p.level === 0) || safePlans[0] || defaultLevel0Plan;
-    // Free task is strictly only available for 2 days from registration date:
-    const includeLevel0 = isFreeTrialActive && user.freeTrialOverride !== 'disabled';
+    // When Firebase is offline (or disconnected), NEVER grant free starter Level 0 extra tasks:
+    // users must only receive exact tasks matching the paid VIP plan(s) they purchased!
+    const isFirebaseOffline =
+      !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const includeLevel0 =
+      !isFirebaseOffline && isFreeTrialActive && user.freeTrialOverride !== 'disabled';
 
     if (includeLevel0 && level0FreePlan) {
       return [level0FreePlan, ...sortedPurchased];
     } else {
       return sortedPurchased;
     }
-  }, [plans, user.vipLevel, user.purchasedPlanIds, user.freeTrialOverride, isFreeTrialActive]);
+  }, [plans, user.vipLevel, user.purchasedPlanIds, user.freeTrialOverride, isFreeTrialActive, isCloudConnected]);
 
   // Highest active plan (for badge and display fallback) - 100% Guaranteed to never be undefined
   const activeUserPlan: PlanItem = React.useMemo(() => {
@@ -4612,9 +5116,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } catch {}
   }, [todayDateStr]);
-  const todayVideosWatched =
-    user.lastVideoWatchDate === todayDateStr ? (user.todayVideosWatched || 0) : 0;
-  const canWatchMoreVideos = todayVideosWatched < maxDailyVideos;
+  const todayVideosWatched = React.useMemo(() => {
+    const userCountToday = user.lastVideoWatchDate === todayDateStr ? Number(user.todayVideosWatched || 0) : 0;
+    const cleanMob = normalizeMobile(user.mobile);
+    let guardCountToday = 0;
+    try {
+      const rawGuard = localStorage.getItem('zorotask_daily_quota');
+      if (rawGuard) {
+        const parsed = JSON.parse(rawGuard);
+        if (parsed && parsed.date === todayDateStr && (!cleanMob || parsed.mobile === cleanMob)) {
+          guardCountToday = Number(parsed.count || 0);
+        }
+      }
+    } catch {}
+    return Math.max(userCountToday, guardCountToday);
+  }, [user.lastVideoWatchDate, user.todayVideosWatched, user.mobile, todayDateStr]);
+  const canWatchMoreVideos = maxDailyVideos > 0 && todayVideosWatched < maxDailyVideos;
 
   const [currentPlayingTaskNum, setCurrentPlayingTaskNum] = useState<number>(1);
 
@@ -4633,25 +5150,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const cleanMobile = user.mobile ? normalizeMobile(user.mobile) : '';
       if (cleanMobile) {
-        const userDocRef = doc(db, 'users', cleanMobile);
-        const userSnap = await getDoc(userDocRef);
-        if (userSnap.exists()) {
-          const cloudData = userSnap.data() as RegisteredUserAccount;
-          setUser((curr) => ({
-            ...curr,
-            ...cloudData,
-          }));
-          try {
-            localStorage.setItem('taskvibe_user', JSON.stringify({ ...user, ...cloudData }));
-          } catch (e) {
-            console.warn(e);
+        const found = await findUserDocInFirestore(cleanMobile);
+        if (found) {
+          const cloudData = found.data;
+          const isOfflineCache = found.fromCache || (typeof navigator !== 'undefined' && navigator.onLine === false);
+          setUser((curr) => {
+            const merged = mergeUserPreservingMembershipAndHistory(curr, cloudData, isOfflineCache);
+            safeSetLocalStorage('taskvibe_user', JSON.stringify(merged), 'critical');
+            return merged;
+          });
+          if (Array.isArray(cloudData.transactions)) {
+            setTransactions((prev) => {
+              const nextTxs = isOfflineCache ? mergeTransactionArrays(prev, cloudData.transactions) : cloudData.transactions!;
+              safeSetLocalStorage('taskvibe_txs', JSON.stringify(nextTxs), 'critical');
+              return nextTxs;
+            });
           }
         }
       }
 
-      // Fetch admin settings from Firestore
+      // Fetch admin settings strictly from Firestore server (keep promo toggles off when offline)
       try {
-        const settingsSnap = await getDoc(doc(db, 'settings', 'admin'));
+        const settingsSnap = await getDocFromServer(doc(db, 'settings', 'admin'));
+        setIsCloudConnected(true);
         if (settingsSnap.exists()) {
           const cloudSettings = settingsSnap.data() as AdminSettings;
           const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];
@@ -4660,6 +5181,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : cloudSettings.adminPassword;
           const merged = {
             ...cloudSettings,
+            spinEnabled: cloudSettings.spinEnabled === true,
+            megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
+            flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
             adminPassword: activePassword,
             adminMerchantName: (cloudSettings.adminMerchantName || defaultAdminSettings.adminMerchantName || '').replace(/TaskVibe/gi, 'ZoroTask'),
             announcementTitle: (cloudSettings.announcementTitle || defaultAdminSettings.announcementTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
@@ -4668,7 +5192,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             youtubeVideoTitle: (cloudSettings.youtubeVideoTitle || defaultAdminSettings.youtubeVideoTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
           };
           setAdminSettings(merged);
-          localStorage.setItem('taskvibe_admin_settings', JSON.stringify(merged));
+          safeSetLocalStorage('taskvibe_admin_settings', JSON.stringify(merged), 'secondary');
           if (
             Array.isArray(cloudSettings.plans) &&
             cloudSettings.plans.length > 0 &&
@@ -4676,12 +5200,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ) {
             const cleanPlans = sanitizePlansList(cloudSettings.plans);
             setPlans(cleanPlans);
-            localStorage.setItem('taskvibe_plans', JSON.stringify(cleanPlans));
-            localStorage.setItem('zorotask_plans_lock_rev', PLANS_LOCK_REVISION);
+            safeSetLocalStorage('taskvibe_plans', JSON.stringify(cleanPlans), 'secondary');
+            safeSetLocalStorage('zorotask_plans_lock_rev', PLANS_LOCK_REVISION, 'secondary');
           }
         }
       } catch (e) {
         console.warn(e);
+        setIsCloudConnected(false);
+        setAdminSettings((prev) => ({
+          ...prev,
+          spinEnabled: false,
+          megaBonusEnabled: false,
+          flashBannerEnabled: false,
+        }));
       }
 
       // Fetch registered users
@@ -4690,18 +5221,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!usersSnap.empty) {
           const fetchedUsers = usersSnap.docs.map((d) => d.data() as RegisteredUserAccount);
           setRegisteredUsers(fetchedUsers);
-          localStorage.setItem('taskvibe_registered_users', JSON.stringify(fetchedUsers));
+          safeSetLocalStorage(
+            'taskvibe_registered_users',
+            JSON.stringify(compactRegisteredUsersForStorage(fetchedUsers, cleanMobile)),
+            'secondary'
+          );
         }
       } catch (e) {
         console.warn(e);
       }
 
-      // Fetch deposits
+      // Fetch deposits safely (all for admin, or current user's deposits only)
       try {
-        const depSnap = await getDocs(collection(db, 'deposits'));
-        if (!depSnap.empty) {
-          const fetchedDeps = depSnap.docs.map((d) => d.data() as PaymentDeposit);
-          setPaymentDeposits(fetchedDeps);
+        const mobileVariants = getMobileVariants(user.mobile);
+        const depSnap =
+          currentScreen === 'admin'
+            ? await getDocs(collection(db, 'deposits'))
+            : mobileVariants.length > 0
+            ? await getDocs(query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants)))
+            : null;
+        if (depSnap && !depSnap.empty) {
+          const fetchedDeps = depSnap.docs
+            .map((d) => d.data() as PaymentDeposit)
+            .filter((d) => d && d.id)
+            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          if (fetchedDeps.length > 0) {
+            setPaymentDeposits(fetchedDeps);
+          }
         }
       } catch (e) {
         console.warn(e);
@@ -4725,8 +5271,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('❌ Your account is blocked by administration. Video tasks are not available.');
       return;
     }
-    if (activeUserPlans.length === 0) {
-      showToast('⚠️ Your 2-day free trial has expired! Please activate a VIP level to continue earning from video tasks.');
+    if (activeUserPlans.length === 0 || maxDailyVideos <= 0) {
+      const isFirebaseOffline =
+        !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+      showToast(
+        isFirebaseOffline
+          ? '⚠️ No active purchased VIP plan! Please activate a VIP plan to unlock tasks.'
+          : '⚠️ Your 2-day free trial has expired! Please activate a VIP level to continue earning from video tasks.'
+      );
       navigate('member_plans');
       return;
     }
@@ -4810,11 +5362,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         todayVideosWatched: nextCount,
         lastVideoWatchDate: todayDateStr,
       };
-      try {
-        localStorage.setItem('taskvibe_user', JSON.stringify(updated));
-      } catch (e) {
-        console.warn(e);
-      }
+      safeSetLocalStorage('taskvibe_user', JSON.stringify(updated), 'critical');
+      safeSetLocalStorage(
+        'zorotask_daily_quota',
+        JSON.stringify({
+          mobile: normalizeMobile(prev.mobile || currentUser.mobile),
+          date: todayDateStr,
+          count: nextCount,
+        }),
+        'critical'
+      );
       return updated;
     });
 
@@ -5006,24 +5563,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     submitYouTubeVideoTask();
   };
 
-  const approveTaskSubmission = (subId: string) => {
+  const approveTaskSubmission = async (subId: string, reason?: string) => {
     const sub = taskSubmissions.find((s) => s.id === subId);
     if (!sub) return;
+    const cleanReason = reason ? reason.trim() : '';
 
     setTaskSubmissions((prev) =>
-      prev.map((s) => (s.id === subId ? { ...s, status: 'approved' } : s))
+      prev.map((s) =>
+        s.id === subId
+          ? { ...s, status: 'approved', ...(cleanReason ? { approvalReason: cleanReason } : {}) }
+          : s
+      )
     );
+    try {
+      await setDoc(
+        doc(db, 'task_submissions', subId),
+        cleanFirestoreData({
+          status: 'approved',
+          ...(cleanReason ? { approvalReason: cleanReason } : {}),
+        }),
+        { merge: true }
+      );
+    } catch {}
 
-    // Credit user balance
-    setUser((u) => ({
-      ...u,
-      balance: u.balance + sub.reward,
-      totalEarned: u.totalEarned + sub.reward,
-    }));
-
-    // Add verified transaction
     const subTime = Date.now();
     const subDayInfo = getFormattedDayInfo(subTime);
+    const approvedNote = cleanReason ? `Approved: ${cleanReason}` : 'Verified and approved by Admin Panel';
     const newTx: TransactionItem = {
       id: `tx_${sub.id}`,
       type: sub.taskType === 'daily_survey' ? 'survey_reward' : 'video_reward',
@@ -5034,9 +5599,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       amount: sub.reward,
       isCredit: true,
       status: 'verified',
-      note: 'Verified and approved by Admin Panel',
+      note: approvedNote,
     };
-    setTransactions((prev) => [newTx, ...prev]);
+
+    const ownerMobile = normalizeMobile(sub.userMobile);
+    const isCurrentUser = !ownerMobile || ownerMobile === normalizeMobile(userRef.current?.mobile);
+
+    if (isCurrentUser) {
+      setUser((u) => ({
+        ...u,
+        balance: u.balance + sub.reward,
+        totalEarned: u.totalEarned + sub.reward,
+      }));
+      setTransactions((prev) => [newTx, ...prev]);
+    }
+
+    if (ownerMobile && ownerMobile.length >= 10) {
+      try {
+        const ownerRef = doc(db, 'users', ownerMobile);
+        const ownerSnap = await getDocFromServer(ownerRef).catch(() => getDoc(ownerRef));
+        if (ownerSnap.exists()) {
+          const ownerData = ownerSnap.data() as RegisteredUserAccount;
+          const prevTxs = Array.isArray(ownerData.transactions) ? ownerData.transactions : [];
+          const nextTxs = [newTx, ...prevTxs.filter((t) => t.id !== newTx.id)];
+          await setDoc(
+            ownerRef,
+            cleanFirestoreData({
+              balance: (Number(ownerData.balance) || 0) + sub.reward,
+              totalEarned: (Number(ownerData.totalEarned) || 0) + sub.reward,
+              transactions: nextTxs,
+            }),
+            { merge: true }
+          );
+          setRegisteredUsers((prev) =>
+            prev.map((usr) =>
+              normalizeMobile(usr.mobile) === ownerMobile
+                ? {
+                    ...usr,
+                    balance: (Number(usr.balance) || 0) + sub.reward,
+                    totalEarned: (Number(usr.totalEarned) || 0) + sub.reward,
+                    transactions: nextTxs,
+                  }
+                : usr
+            )
+          );
+        }
+      } catch (err) {
+        console.warn('Failed to sync task approval to Firestore:', err);
+      }
+    }
 
     // Update mission list to completed
     setTasks((prev) =>
@@ -5061,7 +5672,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {
         id: `notif_${Date.now()}`,
         title: '✓ Task Verified & Approved!',
-        message: `Your ${sub.title} has been verified by Admin. ₹${sub.reward} credited to your wallet!`,
+        message: cleanReason
+          ? `Your ${sub.title} has been approved (₹${sub.reward} credited). Note: ${cleanReason}`
+          : `Your ${sub.title} has been verified by Admin. ₹${sub.reward} credited to your wallet!`,
         time: 'Just now',
         read: false,
         type: 'reward',
@@ -5073,17 +5686,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(`✓ Task approved! ₹${sub.reward} credited to user.`);
   };
 
-  const rejectTaskSubmission = (subId: string, reason?: string) => {
+  const rejectTaskSubmission = async (subId: string, reason?: string) => {
     const sub = taskSubmissions.find((s) => s.id === subId);
     if (!sub) return;
+    const cleanReason = (reason || '').trim() || 'Requirements not met';
 
     setTaskSubmissions((prev) =>
       prev.map((s) =>
         s.id === subId
-          ? { ...s, status: 'rejected', rejectionReason: reason || 'Requirements not met' }
+          ? { ...s, status: 'rejected', rejectionReason: cleanReason }
           : s
       )
     );
+    try {
+      await setDoc(
+        doc(db, 'task_submissions', subId),
+        cleanFirestoreData({
+          status: 'rejected',
+          rejectionReason: cleanReason,
+        }),
+        { merge: true }
+      );
+    } catch {}
+
+    const subTime = Date.now();
+    const subDayInfo = getFormattedDayInfo(subTime);
+    const rejectedTx: TransactionItem = {
+      id: `tx_${sub.id}`,
+      type: sub.taskType === 'daily_survey' ? 'survey_reward' : 'video_reward',
+      title: `${sub.title || 'Task Submission'} (Rejected)`,
+      date: subDayInfo.displayString,
+      timestamp: subTime,
+      taskDate: subDayInfo.isoDate,
+      amount: sub.reward,
+      isCredit: true,
+      status: 'failed',
+      note: `Rejected: ${cleanReason}`,
+    };
+
+    const ownerMobile = normalizeMobile(sub.userMobile);
+    const isCurrentUser = !ownerMobile || ownerMobile === normalizeMobile(userRef.current?.mobile);
+    if (isCurrentUser) {
+      setTransactions((prev) => [rejectedTx, ...prev.filter((t) => t.id !== rejectedTx.id)]);
+    }
+    if (ownerMobile && ownerMobile.length >= 10) {
+      try {
+        const ownerRef = doc(db, 'users', ownerMobile);
+        const ownerSnap = await getDocFromServer(ownerRef).catch(() => getDoc(ownerRef));
+        if (ownerSnap.exists()) {
+          const ownerData = ownerSnap.data() as RegisteredUserAccount;
+          const prevTxs = Array.isArray(ownerData.transactions) ? ownerData.transactions : [];
+          const nextTxs = [rejectedTx, ...prevTxs.filter((t) => t.id !== rejectedTx.id)];
+          await setDoc(ownerRef, cleanFirestoreData({ transactions: nextTxs }), { merge: true });
+          setRegisteredUsers((prev) =>
+            prev.map((usr) =>
+              normalizeMobile(usr.mobile) === ownerMobile ? { ...usr, transactions: nextTxs } : usr
+            )
+          );
+        }
+      } catch (err) {
+        console.warn('Failed to sync task rejection to Firestore:', err);
+      }
+    }
 
     setTasks((prev) =>
       prev.map((t) => {
@@ -5101,7 +5765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {
         id: `notif_${Date.now()}`,
         title: 'Task Submission Rejected',
-        message: `Your ${sub.title} was not approved: ${reason || 'Incomplete watch or invalid survey response'}. You may try again.`,
+        message: `Your ${sub.title} was not approved: ${cleanReason}. You may try again.`,
         time: 'Just now',
         read: false,
         type: 'system',
@@ -5189,8 +5853,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Admin Actions
-  const approveWithdrawal = async (txId: string) => {
-    const approvedNote = `Approved by Admin Panel on ${new Date().toLocaleDateString('en-IN')}`;
+  const approveWithdrawal = async (txId: string, reason?: string) => {
+    const cleanReason = reason ? reason.trim() : '';
+    const approvedNote = cleanReason
+      ? `Approved: ${cleanReason}`
+      : `Approved by Admin Panel on ${new Date().toLocaleDateString('en-IN')}`;
     setTransactions((prev) =>
       prev.map((t) => (t.id === txId ? { ...t, status: 'verified' as const, note: approvedNote } : t))
     );
@@ -5217,7 +5884,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       {
         id: `notif_${Date.now()}`,
         title: 'Withdrawal Approved! 🎉',
-        message: 'Your withdrawal request has been approved and sent to your UPI/Bank account.',
+        message: cleanReason
+          ? `Your withdrawal request has been approved! Note: ${cleanReason}`
+          : 'Your withdrawal request has been approved and sent to your UPI/Bank account.',
         time: 'Just now',
         read: false,
         type: 'withdrawal',
@@ -5442,9 +6111,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (normalizeMobile(user.mobile) === clean) {
       setUser((prev) => {
         const nextUser = { ...prev, ...updates };
-        try {
-          localStorage.setItem('taskvibe_user', JSON.stringify(nextUser));
-        } catch {}
+        safeSetLocalStorage('taskvibe_user', JSON.stringify(nextUser), 'critical');
         return nextUser;
       });
     }
@@ -5456,11 +6123,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return u;
       });
-      try {
-        localStorage.setItem('taskvibe_registered_users', JSON.stringify(next));
-      } catch (e) {
-        console.warn(e);
-      }
+      safeSetLocalStorage(
+        'taskvibe_registered_users',
+        JSON.stringify(compactRegisteredUsersForStorage(next, user.mobile)),
+        'secondary'
+      );
       return next;
     });
 
@@ -5756,6 +6423,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
       if (normalizeMobile(user.mobile) === clean) {
+        try {
+          localStorage.removeItem('zorotask_daily_quota');
+        } catch {}
         setUser((u) => ({
           ...u,
           todayVideosWatched: 0,
@@ -6161,10 +6831,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       localStorage.setItem('taskvibe_admin_settings', JSON.stringify(updated));
       await setDoc(doc(db, 'settings', 'admin'), payloadToWrite, { merge: true });
+      setIsCloudConnected(true);
+      showToast('Admin settings saved successfully!');
     } catch (e) {
       console.warn('Could not save settings to Firestore:', e);
+      setIsCloudConnected(false);
+      showToast('⚠️ Firebase is offline — settings could not sync to cloud!');
     }
-    showToast('Admin settings saved successfully!');
   };
 
   const addNewSurvey = async (title: string, reward: number, description: string) => {
@@ -6286,6 +6959,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const completeCustomTask = async (taskId: string): Promise<{ success: boolean; message: string }> => {
+    if (!isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      showToast('⚠️ Extra partner tasks are disabled while Firebase is offline.');
+      return { success: false, message: 'Firebase is offline' };
+    }
     const task = customTasks.find((t) => t.id === taskId);
     if (!task) return { success: false, message: 'Task not found' };
     if (!isLoggedIn) return { success: false, message: 'Please log in first' };
@@ -6359,6 +7036,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Feature 1: Lucky Spin & Win
   const spinLuckyWheel = async (prizeIndex?: number): Promise<{ prize: string; amount: number; isScratchCard?: boolean }> => {
+    if (!isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      showToast('⚠️ Spin & Win is unavailable while Firebase is offline.');
+      return { prize: 'Unavailable', amount: 0 };
+    }
     const status = getSpinStatus(adminSettings, user);
     if (!status.allowed) {
       showToast(`⚠️ ${status.reason}`);
@@ -6562,7 +7243,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user?.mobile) {
       return { success: false, message: 'Please login to claim your Mega Bonus reward!' };
     }
-    const isEnabled = adminSettings.megaBonusEnabled ?? true;
+    if (!isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { success: false, message: 'Mega Bonus is unavailable while Firebase is offline.' };
+    }
+    const isEnabled = adminSettings.megaBonusEnabled === true;
     if (!isEnabled) {
       return { success: false, message: 'Mega Bonus is currently closed by Administrator.' };
     }
@@ -6785,7 +7469,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // 5. Direct User Alert & Rejections with Reason
+  // 5. Direct User Alert, Approvals & Rejections with Reason
+  const approveWithdrawalWithReason = async (withdrawalId: string, userMobile: string, reason: string): Promise<boolean> => {
+    try {
+      const cleanMob = normalizeMobile(userMobile);
+      const cleanReason = reason.trim();
+      await approveWithdrawal(withdrawalId, cleanReason);
+
+      if (cleanMob && cleanReason) {
+        const alertMsg = `Your withdrawal request has been approved by admin. Note: "${cleanReason}"`;
+        await setDoc(
+          doc(db, 'users', cleanMob),
+          {
+            adminAlertMessage: alertMsg,
+            adminAlertTime: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+
+      await logAdminAction(
+        'withdrawal_approved',
+        cleanMob,
+        undefined,
+        undefined,
+        undefined,
+        cleanReason || 'Approved by Admin Panel'
+      );
+
+      showToast(cleanReason ? '✓ Withdrawal approved and note sent to user!' : '✓ Withdrawal marked as Approved!');
+      return true;
+    } catch (err) {
+      console.error('approveWithdrawalWithReason error:', err);
+      showToast('Failed to approve withdrawal');
+      return false;
+    }
+  };
+
   const rejectWithdrawalWithReason = async (withdrawalId: string, userMobile: string, reason: string): Promise<boolean> => {
     try {
       const cleanMob = normalizeMobile(userMobile);
@@ -6818,6 +7538,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.error('rejectWithdrawalWithReason error:', err);
       showToast('Failed to reject withdrawal');
+      return false;
+    }
+  };
+
+  const approvePaymentDepositWithReason = async (depositId: string, reason: string): Promise<boolean> => {
+    try {
+      const dep = paymentDeposits.find((d) => d.id === depositId);
+      const cleanReason = reason.trim();
+      await approvePaymentDeposit(depositId, undefined, undefined, cleanReason || undefined);
+
+      const cleanMob = dep?.userMobile ? normalizeMobile(dep.userMobile) : '';
+      if (cleanMob && cleanReason) {
+        const alertMsg = `Your payment request for ₹${dep?.amount || 0} (UTR: ${dep?.utrNumber || 'N/A'}) was approved by admin. Note: "${cleanReason}"`;
+        await setDoc(
+          doc(db, 'users', cleanMob),
+          {
+            adminAlertMessage: alertMsg,
+            adminAlertTime: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+
+      await logAdminAction(
+        'deposit_approved',
+        cleanMob,
+        dep?.userName,
+        dep?.amount,
+        dep?.amount,
+        cleanReason || 'Approved by Admin Panel'
+      );
+
+      return true;
+    } catch (err) {
+      console.error('approvePaymentDepositWithReason error:', err);
+      showToast('Failed to approve deposit');
       return false;
     }
   };
@@ -6855,6 +7611,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.error('rejectPaymentDepositWithReason error:', err);
       showToast('Failed to reject deposit');
+      return false;
+    }
+  };
+
+  const approveTaskSubmissionWithReason = async (subId: string, reason: string): Promise<boolean> => {
+    try {
+      const sub = taskSubmissions.find((s) => s.id === subId);
+      const cleanReason = reason.trim();
+      await approveTaskSubmission(subId, cleanReason || undefined);
+
+      const cleanMob = sub?.userMobile ? normalizeMobile(sub.userMobile) : '';
+      if (cleanMob && cleanReason) {
+        const alertMsg = `Your task "${sub?.title || 'Submission'}" (+₹${sub?.reward || 0}) was approved by admin. Note: "${cleanReason}"`;
+        await setDoc(
+          doc(db, 'users', cleanMob),
+          {
+            adminAlertMessage: alertMsg,
+            adminAlertTime: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+      return true;
+    } catch (err) {
+      console.error('approveTaskSubmissionWithReason error:', err);
+      showToast('Failed to approve task submission');
+      return false;
+    }
+  };
+
+  const rejectTaskSubmissionWithReason = async (subId: string, reason: string): Promise<boolean> => {
+    try {
+      const sub = taskSubmissions.find((s) => s.id === subId);
+      const cleanReason = reason.trim() || 'Task requirements not completed properly.';
+      await rejectTaskSubmission(subId, cleanReason);
+
+      const cleanMob = sub?.userMobile ? normalizeMobile(sub.userMobile) : '';
+      if (cleanMob) {
+        const alertMsg = `Your task "${sub?.title || 'Submission'}" was rejected by admin. Reason: "${cleanReason}".`;
+        await setDoc(
+          doc(db, 'users', cleanMob),
+          {
+            adminAlertMessage: alertMsg,
+            adminAlertTime: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+      return true;
+    } catch (err) {
+      console.error('rejectTaskSubmissionWithReason error:', err);
+      showToast('Failed to reject task submission');
       return false;
     }
   };
@@ -8546,8 +9354,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         auditLogs,
         logAdminAction,
         cleanTestData,
+        approveWithdrawalWithReason,
         rejectWithdrawalWithReason,
+        approvePaymentDepositWithReason,
         rejectPaymentDepositWithReason,
+        approveTaskSubmissionWithReason,
+        rejectTaskSubmissionWithReason,
         dismissAdminAlert,
         isSpinModalOpen,
         setIsSpinModalOpen,

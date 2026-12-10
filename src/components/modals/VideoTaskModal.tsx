@@ -368,7 +368,7 @@ export const VideoTaskModal: React.FC = () => {
   if (!isWatchingVideo) return null;
 
   // Strict enforcement: Daily quota check
-  if (todayVideosWatched >= maxDailyVideos) {
+  if (maxDailyVideos <= 0 || todayVideosWatched >= maxDailyVideos) {
     return (
       <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
         <div className="bg-slate-900 text-white rounded-3xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl border border-white/10 animate-scaleUp">
@@ -376,12 +376,22 @@ export const VideoTaskModal: React.FC = () => {
             🎬
           </div>
           <div>
-            <h3 className="text-lg font-black text-white">Daily Task Limit Reached!</h3>
+            <h3 className="text-lg font-black text-white">
+              {maxDailyVideos <= 0 ? 'No Active VIP Plan Tasks' : 'Daily Task Limit Reached!'}
+            </h3>
             <p className="text-xs text-slate-300 mt-2 leading-relaxed">
-              You have completed all <b className="text-amber-400">{maxDailyVideos}/{maxDailyVideos}</b> video tasks for today.
+              {maxDailyVideos <= 0
+                ? 'Please buy a VIP Plan to unlock your daily video tasks.'
+                : (
+                  <>
+                    You have completed all <b className="text-amber-400">{maxDailyVideos}/{maxDailyVideos}</b> video tasks for today.
+                  </>
+                )}
             </p>
             <p className="text-[11px] text-slate-400 mt-1">
-              New tasks unlock tomorrow, or upgrade your VIP plan to unlock more daily tasks!
+              {maxDailyVideos <= 0
+                ? 'Activate a VIP plan to receive exact daily missions for your tier.'
+                : 'New tasks unlock tomorrow, or upgrade your VIP plan to unlock more daily tasks!'}
             </p>
           </div>
           <div className="space-y-2 pt-2">

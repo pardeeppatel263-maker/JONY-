@@ -4,12 +4,13 @@ import { AppHeader } from '../components/AppHeader';
 import { FileCheck, CheckCircle2, Clock, Star, ArrowRight, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 export const DailySurveyScreen: React.FC = () => {
-  const { surveys, setIsSurveyModalOpen, adminSettings, isFreeTrialActive, activeUserPlans, navigate, user, showToast } = useApp();
+  const { surveys, setIsSurveyModalOpen, adminSettings, isFreeTrialActive, activeUserPlans, isCloudConnected, navigate, user, showToast } = useApp();
   const todaySurvey = surveys.find((s) => s.id === 'srv_today');
   const pastSurveys = surveys.filter((s) => s.id !== 'srv_today');
   const reward = adminSettings.dailySurveyReward || todaySurvey?.reward || 150;
   const hasPaidPlan = (activeUserPlans || []).some((p) => p && typeof p.level === 'number' && p.level > 0);
-  const isTrialExpired = !isFreeTrialActive && !hasPaidPlan;
+  const isFirebaseOffline = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+  const isTrialExpired = (!isFreeTrialActive || isFirebaseOffline) && !hasPaidPlan;
 
   return (
     <div className="flex flex-col h-full max-h-full overflow-hidden bg-slate-50">

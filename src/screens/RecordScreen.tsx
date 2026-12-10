@@ -78,10 +78,20 @@ export const RecordScreen: React.FC = () => {
                 ? `VIP Level ${matchingDeposit.planLevel} (Approved & Active)`
                 : `Wallet Deposit (Approved +₹${matchingDeposit.bonus || 0} Bonus)`;
           }
+          if (matchingDeposit.approvalReason) {
+            displayNote = `Approved: ${matchingDeposit.approvalReason}`;
+          }
         } else if (matchingDeposit.status === 'rejected') {
           displayStatus = 'failed';
+          displayTitle = (displayTitle || '')
+            .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+            .replace(/\s*\(Pending\)/gi, ' (Rejected)');
           displayNote = `Rejected: ${matchingDeposit.rejectionReason || 'Invalid UTR'}`;
         }
+      } else if (displayStatus === 'failed') {
+        displayTitle = (displayTitle || '')
+          .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+          .replace(/\s*\(Pending\)/gi, ' (Rejected)');
       }
 
       return {
@@ -270,7 +280,7 @@ export const RecordScreen: React.FC = () => {
                       return (
                         <div
                           key={tx.id}
-                          className={`bg-white rounded-2xl p-3 border transition-all shadow-xs flex items-center justify-between ${
+                          className={`bg-white rounded-2xl p-3 border transition-all shadow-xs flex flex-col gap-2 ${
                             tx.displayStatus === 'verified'
                               ? 'border-slate-200/90'
                               : tx.displayStatus === 'in_process'
@@ -280,107 +290,115 @@ export const RecordScreen: React.FC = () => {
                               : 'border-slate-200/80'
                           }`}
                         >
-                          <div className="flex items-center gap-3 min-w-0 flex-1 pr-2">
-                            <div
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                                tx.isCredit
-                                  ? isVideoReward
-                                    ? 'bg-red-50 text-red-600 border border-red-200'
-                                    : isReferralReward
-                                    ? 'bg-amber-50 text-amber-600 border border-amber-200'
-                                    : 'bg-emerald-50 text-emerald-600 border border-emerald-100'
-                                  : 'bg-rose-50 text-rose-600 border border-rose-100'
-                              }`}
-                            >
-                              {tx.isCredit ? (
-                                isVideoReward ? (
-                                  <span className="text-sm font-black">▶</span>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-3 min-w-0 flex-1 pr-1">
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                                  tx.isCredit
+                                    ? isVideoReward
+                                      ? 'bg-red-50 text-red-600 border border-red-200'
+                                      : isReferralReward
+                                      ? 'bg-amber-50 text-amber-600 border border-amber-200'
+                                      : 'bg-emerald-50 text-emerald-600 border border-emerald-100'
+                                    : 'bg-rose-50 text-rose-600 border border-rose-100'
+                                }`}
+                              >
+                                {tx.isCredit ? (
+                                  isVideoReward ? (
+                                    <span className="text-sm font-black">▶</span>
+                                  ) : (
+                                    <Plus className="w-4 h-4 stroke-[3]" />
+                                  )
                                 ) : (
-                                  <Plus className="w-4 h-4 stroke-[3]" />
-                                )
-                              ) : (
-                                <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <h4 className="text-xs font-bold text-slate-800 truncate">
-                                  {tx.displayTitle}
-                                </h4>
-                              </div>
-
-                              {tx.displayNote && (
-                                <p className="text-[10px] text-slate-500 line-clamp-1 mt-0.5">
-                                  {tx.displayNote}
-                                </p>
-                              )}
-
-                              {/* Exact Day, Date & Time */}
-                              <div className="flex items-center gap-2 text-[10px] text-slate-500 mt-1 flex-wrap">
-                                <span className="inline-flex items-center gap-1 font-semibold text-slate-700 bg-slate-100 px-1.5 py-0.2 rounded">
-                                  <Clock className="w-3 h-3 text-slate-400" />
-                                  <span>{tx.dayInfo.displayString}</span>
-                                </span>
-                                {tx.orderId && (
-                                  <span className="font-mono text-[9px] text-slate-400">
-                                    {tx.orderId}
-                                  </span>
+                                  <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
                                 )}
                               </div>
+
+                              <div className="min-w-0 flex-1">
+                                <h4 className="text-xs font-bold text-slate-800 break-words leading-snug">
+                                  {tx.displayTitle}
+                                </h4>
+
+                                {/* Exact Day, Date & Time */}
+                                <div className="flex items-center gap-2 text-[10px] text-slate-500 mt-1 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700 bg-slate-100 px-1.5 py-0.2 rounded">
+                                    <Clock className="w-3 h-3 text-slate-400" />
+                                    <span>{tx.dayInfo.displayString}</span>
+                                  </span>
+                                  {tx.orderId && (
+                                    <span className="font-mono text-[9px] text-slate-400">
+                                      {tx.orderId}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <span
+                                className={`text-xs font-black ${
+                                  tx.displayStatus === 'failed' || tx.status === 'failed'
+                                    ? 'text-slate-400 line-through'
+                                    : tx.isCredit
+                                    ? 'text-emerald-600'
+                                    : 'text-slate-700'
+                                }`}
+                              >
+                                {tx.isCredit ? `+₹${tx.amount}` : `-₹${tx.amount}`}
+                              </span>
+
+                              <span
+                                className={`block text-[9px] font-bold mt-0.5 px-2 py-0.5 rounded-md ${
+                                  tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                                    ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+                                    : tx.displayStatus === 'in_process'
+                                    ? 'text-purple-700 bg-purple-50 ring-1 ring-purple-300 font-black animate-pulse'
+                                    : tx.displayStatus === 'pending'
+                                    ? 'text-amber-700 bg-amber-50 border border-amber-200'
+                                    : 'text-rose-700 bg-rose-50 border border-rose-200 font-bold'
+                                }`}
+                              >
+                                {tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                                  ? '✓ Approved'
+                                  : tx.displayStatus === 'in_process'
+                                  ? '⏳ In Review'
+                                  : tx.displayStatus === 'pending'
+                                  ? '⏳ Pending'
+                                  : '❌ Rejected (Excluded)'}
+                              </span>
+
+                              {tx.displayStatus === 'in_process' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTxForUtr(tx);
+                                    setUtrInput(
+                                      tx.utrNumber && !tx.utrNumber.startsWith('ORD_') && !tx.utrNumber.startsWith('QO_')
+                                        ? tx.utrNumber
+                                        : ''
+                                    );
+                                  }}
+                                  className="mt-1 text-[9px] font-bold text-amber-900 bg-amber-400 hover:bg-amber-500 px-2 py-0.5 rounded shadow-2xs cursor-pointer inline-flex items-center gap-1 active:scale-95 transition"
+                                >
+                                  <span>Submit UTR</span>
+                                </button>
+                              )}
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0">
-                            <span
-                              className={`text-xs font-black ${
-                                tx.displayStatus === 'failed' || tx.status === 'failed'
-                                  ? 'text-slate-400 line-through'
-                                  : tx.isCredit
-                                  ? 'text-emerald-600'
-                                  : 'text-slate-700'
+                          {tx.displayNote && (
+                            <div
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed break-words whitespace-pre-wrap ${
+                                tx.displayStatus === 'failed'
+                                  ? 'bg-rose-50/90 border-rose-200 text-rose-700 font-medium'
+                                  : tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                                  ? 'bg-emerald-50/70 border-emerald-200/80 text-emerald-900 font-medium'
+                                  : 'bg-slate-50 border-slate-200/80 text-slate-600'
                               }`}
                             >
-                              {tx.isCredit ? `+₹${tx.amount}` : `-₹${tx.amount}`}
-                            </span>
-
-                            <span
-                              className={`block text-[9px] font-bold mt-0.5 px-2 py-0.5 rounded-md ${
-                                tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
-                                  ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
-                                  : tx.displayStatus === 'in_process'
-                                  ? 'text-purple-700 bg-purple-50 ring-1 ring-purple-300 font-black animate-pulse'
-                                  : tx.displayStatus === 'pending'
-                                  ? 'text-amber-700 bg-amber-50 border border-amber-200'
-                                  : 'text-rose-700 bg-rose-50 border border-rose-200 font-bold'
-                              }`}
-                            >
-                              {tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
-                                ? '✓ Approved'
-                                : tx.displayStatus === 'in_process'
-                                ? '⏳ In Review'
-                                : tx.displayStatus === 'pending'
-                                ? '⏳ Pending'
-                                : '❌ Rejected (Excluded)'}
-                            </span>
-
-                            {tx.displayStatus === 'in_process' && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedTxForUtr(tx);
-                                  setUtrInput(
-                                    tx.utrNumber && !tx.utrNumber.startsWith('ORD_') && !tx.utrNumber.startsWith('QO_')
-                                      ? tx.utrNumber
-                                      : ''
-                                  );
-                                }}
-                                className="mt-1 text-[9px] font-bold text-amber-900 bg-amber-400 hover:bg-amber-500 px-2 py-0.5 rounded shadow-2xs cursor-pointer inline-flex items-center gap-1 active:scale-95 transition"
-                              >
-                                <span>Submit UTR</span>
-                              </button>
-                            )}
-                          </div>
+                              {tx.displayNote}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

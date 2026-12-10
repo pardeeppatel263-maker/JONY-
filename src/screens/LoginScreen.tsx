@@ -336,9 +336,11 @@ export const LoginScreen: React.FC = () => {
                   id="user_mobile_login"
                   name="user_mobile_login"
                   value={mobile}
-                  onChange={(e) => setMobile(e.target.value)}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '');
+                    setMobile(digits.length > 10 ? digits.slice(-10) : digits);
+                  }}
                   placeholder="Enter mobile number"
-                  maxLength={10}
                   autoComplete="off"
                   data-lpignore="true"
                   className="w-full py-2.5 px-3 text-sm font-medium text-slate-800 outline-none placeholder:text-slate-400"
@@ -623,7 +625,6 @@ export const LoginScreen: React.FC = () => {
                       }}
                       disabled={isResetOtpVerified}
                       placeholder="10-digit mobile"
-                      maxLength={10}
                       autoComplete="off"
                       className="w-full py-2.5 px-2.5 text-sm font-semibold text-slate-800 outline-none disabled:bg-slate-50 disabled:text-slate-500"
                       required

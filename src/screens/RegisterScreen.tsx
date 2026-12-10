@@ -357,12 +357,12 @@ export const RegisterScreen: React.FC = () => {
               type="tel"
               value={mobile}
               onChange={(e) => {
-                const val = e.target.value.replace(/\D/g, '').slice(0, 10);
+                const digits = e.target.value.replace(/\D/g, '');
+                const val = digits.length > 10 ? digits.slice(-10) : digits;
                 setMobile(val);
                 if (isMobileVerified) setIsMobileVerified(false);
               }}
               placeholder="10-digit mobile number"
-              maxLength={10}
               disabled={isMobileVerified}
               className="w-full py-2.5 px-3 text-sm font-semibold text-slate-800 outline-none placeholder:text-slate-400 disabled:bg-slate-50 disabled:text-slate-600 tracking-wide"
               required

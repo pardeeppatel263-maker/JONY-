@@ -4,9 +4,50 @@ import { AppHeader } from '../components/AppHeader';
 import { Wallet, ArrowRight, ArrowUpRight, Plus, Clock, Info, Gift, Star } from 'lucide-react';
 
 export const WalletScreen: React.FC = () => {
-  const { user, transactions, navigate, setIsPromoModalOpen, syncReferralWallet } = useApp();
+  const { user, transactions, paymentDeposits, navigate, setIsPromoModalOpen, syncReferralWallet } = useApp();
   const [isSyncing, setIsSyncing] = React.useState(false);
-  const recentTransactions = transactions.slice(0, 4);
+  const recentTransactions = React.useMemo(() => {
+    return transactions.slice(0, 4).map((tx) => {
+      const matchingDeposit = paymentDeposits.find(
+        (d) =>
+          d.id === (tx.id || '').replace('tx_', '') ||
+          (tx.utrNumber &&
+            d.utrNumber &&
+            d.utrNumber.trim().toLowerCase() === tx.utrNumber.trim().toLowerCase())
+      );
+
+      let displayStatus = tx.status;
+      let displayTitle = tx.title;
+      let displayNote = tx.note;
+
+      if (matchingDeposit) {
+        if (matchingDeposit.status === 'approved') {
+          displayStatus = 'verified';
+          if (!displayTitle.includes('Approved')) {
+            displayTitle =
+              matchingDeposit.depositType === 'plan_purchase'
+                ? `VIP Level ${matchingDeposit.planLevel} (Approved & Active)`
+                : `Wallet Deposit (Approved +₹${matchingDeposit.bonus || 0} Bonus)`;
+          }
+          if (matchingDeposit.approvalReason) {
+            displayNote = `Approved: ${matchingDeposit.approvalReason}`;
+          }
+        } else if (matchingDeposit.status === 'rejected') {
+          displayStatus = 'failed';
+          displayTitle = (displayTitle || '')
+            .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+            .replace(/\s*\(Pending\)/gi, ' (Rejected)');
+          displayNote = `Rejected: ${matchingDeposit.rejectionReason || 'Invalid UTR'}`;
+        }
+      } else if (displayStatus === 'failed') {
+        displayTitle = (displayTitle || '')
+          .replace(/\s*\(In-Process\)/gi, ' (Rejected)')
+          .replace(/\s*\(Pending\)/gi, ' (Rejected)');
+      }
+
+      return { ...tx, displayStatus, displayTitle, displayNote };
+    });
+  }, [transactions, paymentDeposits]);
 
   const handleSync = async () => {
     setIsSyncing(true);
@@ -132,46 +173,80 @@ export const WalletScreen: React.FC = () => {
               {recentTransactions.map((tx) => (
                 <div
                   key={tx.id}
-                  className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-xs flex items-center justify-between"
+                  className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-xs flex flex-col gap-2"
                 >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                        tx.isCredit
-                          ? 'bg-emerald-50 text-emerald-600'
-                          : 'bg-rose-50 text-rose-600'
-                      }`}
-                    >
-                      {tx.isCredit ? (
-                        <Plus className="w-4 h-4 stroke-[3]" />
-                      ) : (
-                        <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                      )}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <div
+                        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                          tx.isCredit
+                            ? 'bg-emerald-50 text-emerald-600'
+                            : 'bg-rose-50 text-rose-600'
+                        }`}
+                      >
+                        {tx.isCredit ? (
+                          <Plus className="w-4 h-4 stroke-[3]" />
+                        ) : (
+                          <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h4 className="text-xs font-bold text-slate-800 break-words leading-snug">
+                          {tx.displayTitle}
+                        </h4>
+                        <p className="text-[10px] text-slate-400">
+                          {tx.date}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-800">
-                        {tx.title}
-                      </h4>
-                      <p className="text-[10px] text-slate-400">
-                        {tx.date}
-                      </p>
+
+                    <div className="text-right shrink-0">
+                      <span
+                        className={`text-xs font-black ${
+                          tx.displayStatus === 'failed'
+                            ? 'text-slate-400 line-through'
+                            : tx.isCredit
+                            ? 'text-emerald-600'
+                            : 'text-slate-700'
+                        }`}
+                      >
+                        {tx.isCredit ? `+₹${tx.amount}` : `-₹${tx.amount}`}
+                      </span>
+                      <span
+                        className={`block text-[9px] font-semibold mt-0.5 ${
+                          tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                            ? 'text-emerald-600'
+                            : tx.displayStatus === 'in_process'
+                            ? 'text-purple-600'
+                            : tx.displayStatus === 'pending'
+                            ? 'text-amber-600'
+                            : 'text-rose-600 font-bold'
+                        }`}
+                      >
+                        {tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                          ? '✓ Approved'
+                          : tx.displayStatus === 'in_process'
+                          ? 'In Review'
+                          : tx.displayStatus === 'pending'
+                          ? 'Pending'
+                          : '✕ Rejected'}
+                      </span>
                     </div>
                   </div>
 
-                  <div className="text-right">
-                    <span
-                      className={`text-xs font-black ${
-                        tx.isCredit ? 'text-emerald-600' : 'text-slate-700'
+                  {tx.displayNote && (
+                    <div
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] leading-relaxed break-words whitespace-pre-wrap ${
+                        tx.displayStatus === 'failed'
+                          ? 'bg-rose-50 border-rose-200 text-rose-700 font-medium'
+                          : tx.displayStatus === 'verified' || tx.displayStatus === 'completed'
+                          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-600'
                       }`}
                     >
-                      {tx.isCredit ? `+₹${tx.amount}` : `-₹${tx.amount}`}
-                    </span>
-                    {tx.status === 'pending' && (
-                      <span className="block text-[9px] font-semibold text-amber-600">
-                        Pending
-                      </span>
-                    )}
-                  </div>
+                      {tx.displayNote}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

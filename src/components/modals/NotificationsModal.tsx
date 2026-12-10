@@ -36,7 +36,7 @@ export const NotificationsModal: React.FC = () => {
                 </span>
                 <span className="text-[10px] text-slate-400">{n.time}</span>
               </div>
-              <p className="text-[11px] text-slate-600 leading-snug">{n.message}</p>
+              <p className="text-[11px] text-slate-600 leading-relaxed break-words whitespace-pre-wrap">{n.message}</p>
             </div>
           ))}
         </div>

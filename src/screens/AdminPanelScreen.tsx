@@ -192,8 +192,12 @@ export const AdminPanelScreen: React.FC = () => {
     auditLogs,
     logAdminAction,
     cleanTestData,
+    approveWithdrawalWithReason,
     rejectWithdrawalWithReason,
+    approvePaymentDepositWithReason,
     rejectPaymentDepositWithReason,
+    approveTaskSubmissionWithReason,
+    rejectTaskSubmissionWithReason,
     adminResetMegaBonusClaims,
     navigate,
     goBack,
@@ -271,10 +275,21 @@ export const AdminPanelScreen: React.FC = () => {
     }
   });
 
-  // Rejection Reason Modal State (for both withdrawals & deposits)
+  // Rejection Reason Modal State (withdrawals, deposits & tasks)
   const [rejectModalData, setRejectModalData] = useState<{
     isOpen: boolean;
-    type: 'withdrawal' | 'deposit';
+    type: 'withdrawal' | 'deposit' | 'task';
+    id: string;
+    targetMobile?: string;
+    amount: number;
+    userTitle: string;
+    reason: string;
+  } | null>(null);
+
+  // Approval Reason / Note Modal State (withdrawals, deposits & tasks)
+  const [approveModalData, setApproveModalData] = useState<{
+    isOpen: boolean;
+    type: 'withdrawal' | 'deposit' | 'task';
     id: string;
     targetMobile?: string;
     amount: number;
@@ -791,7 +806,7 @@ export const AdminPanelScreen: React.FC = () => {
   );
 
   // Feature 6: Flash Announcement Banner & Broadcast
-  const [flashBannerEnabled, setFlashBannerEnabled] = useState(adminSettings.flashBannerEnabled ?? true);
+  const [flashBannerEnabled, setFlashBannerEnabled] = useState(adminSettings.flashBannerEnabled === true);
   const [flashBannerType, setFlashBannerType] = useState<'alert' | 'offer' | 'info' | 'urgent'>(
     adminSettings.flashBannerType || 'offer'
   );
@@ -804,7 +819,7 @@ export const AdminPanelScreen: React.FC = () => {
   );
 
   // Feature 1: Lucky Spin & Win Complete Control
-  const [spinEnabledInput, setSpinEnabledInput] = useState(adminSettings.spinEnabled ?? true);
+  const [spinEnabledInput, setSpinEnabledInput] = useState(adminSettings.spinEnabled === true);
   const [dailyFreeSpinsInput, setDailyFreeSpinsInput] = useState((adminSettings.dailyFreeSpins ?? 2).toString());
   const [spinStartDateInput, setSpinStartDateInput] = useState(adminSettings.spinStartDate || '');
   const [spinEndDateInput, setSpinEndDateInput] = useState(adminSettings.spinEndDate || '');
@@ -858,7 +873,7 @@ export const AdminPanelScreen: React.FC = () => {
   };
 
   // Feature: Mega Bonus Complete Control (Admin Managed)
-  const [megaBonusEnabled, setMegaBonusEnabled] = useState(adminSettings.megaBonusEnabled ?? true);
+  const [megaBonusEnabled, setMegaBonusEnabled] = useState(adminSettings.megaBonusEnabled === true);
   const [megaBonusTitle, setMegaBonusTitle] = useState(adminSettings.megaBonusTitle || 'Sunday Special Mega Bonus');
   const [megaBonusTag, setMegaBonusTag] = useState(adminSettings.megaBonusTag || 'MEGA BONUS');
   const [megaBonusDescription, setMegaBonusDescription] = useState(
@@ -885,7 +900,8 @@ export const AdminPanelScreen: React.FC = () => {
 
   useEffect(() => {
     if (adminSettings) {
-      if (adminSettings.megaBonusEnabled !== undefined) setMegaBonusEnabled(adminSettings.megaBonusEnabled);
+      setMegaBonusEnabled(adminSettings.megaBonusEnabled === true);
+      setFlashBannerEnabled(adminSettings.flashBannerEnabled === true);
       if (adminSettings.megaBonusTitle) setMegaBonusTitle(adminSettings.megaBonusTitle);
       if (adminSettings.megaBonusTag) setMegaBonusTag(adminSettings.megaBonusTag);
       if (adminSettings.megaBonusDescription) setMegaBonusDescription(adminSettings.megaBonusDescription);
@@ -895,7 +911,7 @@ export const AdminPanelScreen: React.FC = () => {
       if (adminSettings.megaBonusMinVipLevel !== undefined) setMegaBonusMinVipLevel(adminSettings.megaBonusMinVipLevel.toString());
       if (adminSettings.megaBonusRequireTasksCompleted !== undefined) setMegaBonusRequireTasksCompleted(adminSettings.megaBonusRequireTasksCompleted);
       if (adminSettings.megaBonusStartDate !== undefined) setMegaBonusStartDate(adminSettings.megaBonusStartDate);
-      if (adminSettings.spinEnabled !== undefined) setSpinEnabledInput(adminSettings.spinEnabled);
+      setSpinEnabledInput(adminSettings.spinEnabled === true);
       if (adminSettings.dailyFreeSpins !== undefined) setDailyFreeSpinsInput(adminSettings.dailyFreeSpins.toString());
       if (adminSettings.spinStartDate !== undefined) setSpinStartDateInput(adminSettings.spinStartDate);
       if (adminSettings.spinEndDate !== undefined) setSpinEndDateInput(adminSettings.spinEndDate);
@@ -2414,7 +2430,7 @@ export const AdminPanelScreen: React.FC = () => {
           >
             <Star className="w-4 h-4" />
             <span>🎁 Mega Bonus Manager</span>
-            {(adminSettings.megaBonusEnabled ?? true) && (
+            {(adminSettings.megaBonusEnabled === true) && (
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>
@@ -2431,7 +2447,7 @@ export const AdminPanelScreen: React.FC = () => {
             <span>🎡 Spin &amp; Win Control</span>
             <span
               className={`w-2 h-2 rounded-full ${
-                (adminSettings.spinEnabled ?? true) ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'
+                (adminSettings.spinEnabled === true) ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'
               }`}
             />
           </button>
@@ -3108,7 +3124,17 @@ export const AdminPanelScreen: React.FC = () => {
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => approvePaymentDeposit(d.id)}
+                                  onClick={() =>
+                                    setApproveModalData({
+                                      isOpen: true,
+                                      type: 'deposit',
+                                      id: d.id,
+                                      targetMobile: d.userMobile,
+                                      amount: d.amount,
+                                      userTitle: `${d.userName} (+91 ${d.userMobile}) - UTR: ${d.utrNumber || 'N/A'}`,
+                                      reason: '',
+                                    })
+                                  }
                                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer active:scale-95"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -3116,7 +3142,17 @@ export const AdminPanelScreen: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setRejectingDepositId(d.id)}
+                                  onClick={() =>
+                                    setRejectModalData({
+                                      isOpen: true,
+                                      type: 'deposit',
+                                      id: d.id,
+                                      targetMobile: d.userMobile,
+                                      amount: d.amount,
+                                      userTitle: `${d.userName} (+91 ${d.userMobile}) - UTR: ${d.utrNumber || 'N/A'}`,
+                                      reason: '',
+                                    })
+                                  }
                                   className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
                                 >
                                   <XCircle className="w-3.5 h-3.5" />
@@ -3747,9 +3783,16 @@ export const AdminPanelScreen: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Approval reason if approved */}
+                      {dep.approvalReason && (
+                        <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-300 text-xs break-words whitespace-pre-wrap">
+                          <span className="font-bold">Approval Note:</span> {dep.approvalReason}
+                        </div>
+                      )}
+
                       {/* Rejection reason if rejected */}
                       {dep.rejectionReason && (
-                        <div className="p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-xs">
+                        <div className="p-2.5 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-xs break-words whitespace-pre-wrap">
                           <span className="font-bold">Reason:</span> {dep.rejectionReason}
                         </div>
                       )}
@@ -3759,7 +3802,17 @@ export const AdminPanelScreen: React.FC = () => {
                     {dep.status === 'in_process' && (
                       <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-800">
                         <button
-                          onClick={() => approvePaymentDeposit(dep.id)}
+                          onClick={() =>
+                            setApproveModalData({
+                              isOpen: true,
+                              type: 'deposit',
+                              id: dep.id,
+                              targetMobile: dep.userMobile,
+                              amount: dep.amount,
+                              userTitle: `${dep.userName} (+91 ${dep.userMobile}) - UTR: ${dep.utrNumber || 'N/A'}`,
+                              reason: '',
+                            })
+                          }
                           className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-[0.98] transition"
                         >
                           <Check className="w-4 h-4" />
@@ -3774,7 +3827,7 @@ export const AdminPanelScreen: React.FC = () => {
                               targetMobile: dep.userMobile,
                               amount: dep.amount,
                               userTitle: `${dep.userName} (+91 ${dep.userMobile}) - UTR: ${dep.utrNumber || 'N/A'}`,
-                              reason: 'Invalid UTR reference number or duplicate screenshot',
+                              reason: '',
                             });
                           }}
                           className="py-2.5 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-400 hover:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-red-500/30 active:scale-[0.98] transition"
@@ -4026,7 +4079,17 @@ export const AdminPanelScreen: React.FC = () => {
 
                         <div className="grid grid-cols-2 gap-2">
                           <button
-                            onClick={() => approveWithdrawal(tx.id)}
+                            onClick={() =>
+                              setApproveModalData({
+                                isOpen: true,
+                                type: 'withdrawal',
+                                id: tx.id,
+                                targetMobile: tx.userMobile || '',
+                                amount: tx.amount,
+                                userTitle: `${tx.userName || 'User'} (+91 ${tx.userMobile || 'Unknown'})`,
+                                reason: '',
+                              })
+                            }
                             className="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs"
                           >
                             Mark Paid Manually ✓
@@ -4040,7 +4103,7 @@ export const AdminPanelScreen: React.FC = () => {
                                 targetMobile: tx.userMobile || '',
                                 amount: tx.amount,
                                 userTitle: `${tx.userName || 'User'} (+91 ${tx.userMobile || 'Unknown'})`,
-                                reason: 'Payout verification issue / Account details mismatch',
+                                reason: '',
                               });
                             }}
                             className="py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-400 font-bold text-xs border border-red-500/30"
@@ -5140,17 +5203,48 @@ export const AdminPanelScreen: React.FC = () => {
                       User: <b className="text-white">{sub.userName}</b> ({sub.userMobile})
                     </div>
 
+                    {sub.approvalReason && (
+                      <div className="p-2 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-300 text-xs break-words whitespace-pre-wrap">
+                        <span className="font-bold">Approval Note:</span> {sub.approvalReason}
+                      </div>
+                    )}
+                    {sub.rejectionReason && (
+                      <div className="p-2 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-xs break-words whitespace-pre-wrap">
+                        <span className="font-bold">Reason:</span> {sub.rejectionReason}
+                      </div>
+                    )}
+
                     {sub.status === 'pending' && (
                       <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800">
                         <button
-                          onClick={() => approveTaskSubmission(sub.id)}
-                          className="py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-xs"
+                          onClick={() =>
+                            setApproveModalData({
+                              isOpen: true,
+                              type: 'task',
+                              id: sub.id,
+                              targetMobile: sub.userMobile,
+                              amount: sub.reward,
+                              userTitle: `${sub.userName} (${sub.userMobile}) - ${sub.title}`,
+                              reason: '',
+                            })
+                          }
+                          className="py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
                         >
                           Approve
                         </button>
                         <button
-                          onClick={() => rejectTaskSubmission(sub.id, 'Task not completed properly')}
-                          className="py-1.5 rounded-lg bg-red-600/20 text-red-400 font-bold text-xs"
+                          onClick={() =>
+                            setRejectModalData({
+                              isOpen: true,
+                              type: 'task',
+                              id: sub.id,
+                              targetMobile: sub.userMobile,
+                              amount: sub.reward,
+                              userTitle: `${sub.userName} (${sub.userMobile}) - ${sub.title}`,
+                              reason: '',
+                            })
+                          }
+                          className="py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/30 text-red-400 font-bold text-xs border border-red-500/30 cursor-pointer"
                         >
                           Reject
                         </button>
@@ -9106,8 +9200,17 @@ export const AdminPanelScreen: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => {
-                    approvePaymentDeposit(viewScreenshotDeposit.id);
+                    const dep = viewScreenshotDeposit;
                     setViewScreenshotDeposit(null);
+                    setApproveModalData({
+                      isOpen: true,
+                      type: 'deposit',
+                      id: dep.id,
+                      targetMobile: dep.userMobile,
+                      amount: dep.amount,
+                      userTitle: `${dep.userName} (+91 ${dep.userMobile}) - UTR: ${dep.utrNumber || 'N/A'}`,
+                      reason: '',
+                    });
                   }}
                   className="flex-1 sm:flex-none px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30"
                 >
@@ -9115,8 +9218,17 @@ export const AdminPanelScreen: React.FC = () => {
                 </button>
                 <button
                   onClick={() => {
-                    setRejectingDepositId(viewScreenshotDeposit.id);
+                    const dep = viewScreenshotDeposit;
                     setViewScreenshotDeposit(null);
+                    setRejectModalData({
+                      isOpen: true,
+                      type: 'deposit',
+                      id: dep.id,
+                      targetMobile: dep.userMobile,
+                      amount: dep.amount,
+                      userTitle: `${dep.userName} (+91 ${dep.userMobile}) - UTR: ${dep.utrNumber || 'N/A'}`,
+                      reason: '',
+                    });
                   }}
                   className="flex-1 sm:flex-none px-6 py-2.5 rounded-xl bg-red-600/30 hover:bg-red-600/40 text-red-400 font-bold text-xs border border-red-500/30"
                 >
@@ -9133,7 +9245,7 @@ export const AdminPanelScreen: React.FC = () => {
       )}
 
       {/* ========================================================= */}
-      {/* REJECT DEPOSIT REASON MODAL */}
+      {/* REJECT DEPOSIT REASON MODAL (FALLBACK) */}
       {/* ========================================================= */}
       {rejectingDepositId && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
@@ -9141,23 +9253,19 @@ export const AdminPanelScreen: React.FC = () => {
             <div>
               <h3 className="text-base font-bold text-white">Reject Payment Deposit</h3>
               <p className="text-xs text-slate-400 mt-1">
-                Enter the reason for rejection (this will be shown to the user).
+                Enter the complete reason for rejection (shown in full to the user).
               </p>
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-slate-300">Rejection Reason</label>
-              <select
+              <textarea
+                rows={3}
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none"
-              >
-                <option value="Invalid UTR number / screenshot mismatch">Invalid UTR number / screenshot mismatch</option>
-                <option value="Payment not received in bank account">Payment not received in bank account</option>
-                <option value="Duplicate / reused UTR number">Duplicate / reused UTR number</option>
-                <option value="Screenshot is blurred or unreadable">Screenshot is blurred or unreadable</option>
-                <option value="Amount deposited does not match plan price">Amount deposited does not match plan price</option>
-              </select>
+                placeholder="Write complete rejection reason..."
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-rose-400"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-2 pt-2">
@@ -9168,8 +9276,8 @@ export const AdminPanelScreen: React.FC = () => {
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  rejectPaymentDeposit(rejectingDepositId, rejectReason);
+                onClick={async () => {
+                  await rejectPaymentDepositWithReason(rejectingDepositId, rejectReason);
                   setRejectingDepositId(null);
                 }}
                 className="py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs"
@@ -9232,12 +9340,12 @@ export const AdminPanelScreen: React.FC = () => {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-300">Reason / Description</label>
-              <input
-                type="text"
+              <label className="text-xs font-bold text-slate-300">Reason / Description (Shown in Full to User)</label>
+              <textarea
+                rows={3}
                 value={balanceReason}
                 onChange={(e) => setBalanceReason(e.target.value)}
-                placeholder="Manual admin adjustment"
+                placeholder="Write full reason or note for user..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white outline-none focus:border-amber-400"
               />
             </div>
@@ -10366,7 +10474,7 @@ export const AdminPanelScreen: React.FC = () => {
         </div>
       )}
 
-      {/* REJECTION REASON MODAL (WITHDRAWALS & DEPOSITS - ITEM 5) */}
+      {/* REJECTION REASON MODAL (WITHDRAWALS, DEPOSITS & TASKS) */}
       {rejectModalData && rejectModalData.isOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 w-full max-w-md space-y-4 shadow-2xl">
@@ -10375,10 +10483,15 @@ export const AdminPanelScreen: React.FC = () => {
                 <XCircle className="w-5 h-5 text-rose-400" />
                 <div>
                   <h3 className="text-sm font-bold text-white">
-                    Reject {rejectModalData.type === 'withdrawal' ? 'Withdrawal Request' : 'Deposit Submission'}
+                    Reject{' '}
+                    {rejectModalData.type === 'withdrawal'
+                      ? 'Withdrawal Request'
+                      : rejectModalData.type === 'task'
+                      ? 'Task Submission'
+                      : 'Deposit Submission'}
                   </h3>
                   <span className="text-[10px] text-slate-400">
-                    User will receive this reason in their in-app banner alert
+                    Full reason will be shown to the user in Record, Wallet &amp; Alert
                   </span>
                 </div>
               </div>
@@ -10392,9 +10505,9 @@ export const AdminPanelScreen: React.FC = () => {
             </div>
 
             <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Target User:</span>
-                <span className="font-bold text-white">{rejectModalData.userTitle}</span>
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-slate-400 shrink-0">Target User:</span>
+                <span className="font-bold text-white text-right break-words">{rejectModalData.userTitle}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">Amount:</span>
@@ -10414,6 +10527,13 @@ export const AdminPanelScreen: React.FC = () => {
                       'Suspicious multi-account device activity',
                       'Minimum balance policy violation',
                       'Name mismatch with bank records',
+                    ]
+                  : rejectModalData.type === 'task'
+                  ? [
+                      'Video not watched completely',
+                      'Task requirements not fulfilled properly',
+                      'Invalid or incomplete survey responses',
+                      'Duplicate submission detected',
                     ]
                   : [
                       'Invalid UTR reference number',
@@ -10440,10 +10560,10 @@ export const AdminPanelScreen: React.FC = () => {
                 Detailed Rejection Reason (Required) *
               </label>
               <textarea
-                rows={3}
+                rows={4}
                 value={rejectModalData.reason}
                 onChange={(e) => setRejectModalData({ ...rejectModalData, reason: e.target.value })}
-                placeholder="Explain why this request is rejected..."
+                placeholder="Write complete reason here (user will read the full text)..."
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-rose-400"
               />
             </div>
@@ -10469,6 +10589,11 @@ export const AdminPanelScreen: React.FC = () => {
                       rejectModalData.targetMobile || '',
                       rejectModalData.reason
                     );
+                  } else if (rejectModalData.type === 'task') {
+                    await rejectTaskSubmissionWithReason(
+                      rejectModalData.id,
+                      rejectModalData.reason
+                    );
                   } else {
                     await rejectPaymentDepositWithReason(
                       rejectModalData.id,
@@ -10480,7 +10605,134 @@ export const AdminPanelScreen: React.FC = () => {
                 className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <XCircle className="w-4 h-4" />
-                <span>Confirm &amp; Alert User</span>
+                <span>Confirm &amp; Send Reason</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* APPROVAL REASON / NOTE MODAL (WITHDRAWALS, DEPOSITS & TASKS) */}
+      {approveModalData && approveModalData.isOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 w-full max-w-md space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-sm font-bold text-white">
+                    Approve{' '}
+                    {approveModalData.type === 'withdrawal'
+                      ? 'Withdrawal Request'
+                      : approveModalData.type === 'task'
+                      ? 'Task Submission'
+                      : 'Deposit Submission'}
+                  </h3>
+                  <span className="text-[10px] text-slate-400">
+                    Optional note/reason written here will be shown in full to the user
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApproveModalData(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-slate-400 shrink-0">Target User:</span>
+                <span className="font-bold text-white text-right break-words">{approveModalData.userTitle}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Amount:</span>
+                <span className="font-mono font-bold text-emerald-400">₹{approveModalData.amount.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-400 block">
+                Quick Approval Note (Optional):
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {(approveModalData.type === 'withdrawal'
+                  ? [
+                      'Payout verified and sent to your UPI/Bank account',
+                      'Withdrawal approved and processed successfully',
+                    ]
+                  : approveModalData.type === 'task'
+                  ? [
+                      'Task verified successfully & reward credited',
+                      'Good work! Task approved by admin',
+                    ]
+                  : [
+                      'Payment verified & VIP Plan activated',
+                      'UTR verified & amount credited to wallet',
+                    ]
+                ).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setApproveModalData({ ...approveModalData, reason: preset })}
+                    className="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-400 block">
+                Approval Reason / Message for User (Optional)
+              </label>
+              <textarea
+                rows={4}
+                value={approveModalData.reason}
+                onChange={(e) => setApproveModalData({ ...approveModalData, reason: e.target.value })}
+                placeholder="Write custom approval message/reason (leave empty for default)..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setApproveModalData(null)}
+                className="py-2.5 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs hover:bg-slate-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const cleanReason = approveModalData.reason.trim();
+                  if (approveModalData.type === 'withdrawal') {
+                    await approveWithdrawalWithReason(
+                      approveModalData.id,
+                      approveModalData.targetMobile || '',
+                      cleanReason
+                    );
+                  } else if (approveModalData.type === 'task') {
+                    await approveTaskSubmissionWithReason(
+                      approveModalData.id,
+                      cleanReason
+                    );
+                  } else {
+                    await approvePaymentDepositWithReason(
+                      approveModalData.id,
+                      cleanReason
+                    );
+                  }
+                  setApproveModalData(null);
+                }}
+                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Confirm Approve</span>
               </button>
             </div>
           </div>

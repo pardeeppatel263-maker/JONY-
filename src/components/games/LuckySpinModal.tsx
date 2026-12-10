@@ -31,6 +31,7 @@ export const LuckySpinModal: React.FC<{
   const {
     user,
     adminSettings,
+    isCloudConnected,
     spinLuckyWheel,
     claimScratchCard,
     showToast,
@@ -49,7 +50,10 @@ export const LuckySpinModal: React.FC<{
   const isDrawingRef = useRef(false);
 
   const wheelPrizes: WheelPrize[] = getSpinPrizesFromSettings(adminSettings);
-  const spinStatus = getSpinStatus(adminSettings, user);
+  const spinStatus = getSpinStatus(
+    isCloudConnected ? adminSettings : { ...adminSettings, spinEnabled: false },
+    user
+  );
   const dailyLimit = spinStatus.dailyLimit;
   const freeSpinsLeft = spinStatus.freeSpinsLeft;
 

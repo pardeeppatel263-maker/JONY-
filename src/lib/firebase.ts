@@ -1,5 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  initializeFirestore,
+  getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
+  getDocFromServer,
+  Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = !getApps().length
@@ -19,10 +27,24 @@ const firestoreDbId =
   import.meta.env?.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
   undefined;
 
-export const db =
-  firestoreDbId && firestoreDbId !== '(default)'
-    ? getFirestore(app, firestoreDbId)
-    : getFirestore(app);
+function createDb(): Firestore {
+  const dbIdArg = firestoreDbId && firestoreDbId !== '(default)' ? firestoreDbId : undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      dbIdArg
+    );
+  } catch {
+    return dbIdArg ? getFirestore(app, dbIdArg) : getFirestore(app);
+  }
+}
+
+export const db: Firestore = createDb();
 
 async function testConnection() {
   try {

@@ -67,7 +67,18 @@ export function getSpinStatus(
   const spinsUsedToday = user?.lastSpinDate === todayStr ? Number(user?.dailySpinsUsed || 0) : 0;
   const freeSpinsLeft = Math.max(0, dailyLimit - spinsUsedToday);
 
-  if (adminSettings?.spinEnabled === false) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      allowed: false,
+      reason: 'Spin & Win is unavailable while offline. Connect to internet to spin!',
+      badgeText: 'OFF',
+      dailyLimit,
+      spinsUsedToday,
+      freeSpinsLeft,
+    };
+  }
+
+  if (adminSettings?.spinEnabled !== true) {
     return {
       allowed: false,
       reason: adminSettings?.spinDisabledMessage?.trim() || 'Spin & Win is currently paused by Admin. Please check back later!',

@@ -22,7 +22,7 @@ interface MegaBonusModalProps {
 }
 
 export const MegaBonusModal: React.FC<MegaBonusModalProps> = ({ isOpen, onClose }) => {
-  const { adminSettings, user, isLoggedIn, claimMegaBonus, navigate, showToast } = useApp();
+  const { adminSettings, isCloudConnected, user, isLoggedIn, claimMegaBonus, navigate, showToast } = useApp();
   const [isClaiming, setIsClaiming] = useState(false);
   const [justClaimedAmount, setJustClaimedAmount] = useState<number | null>(null);
   const [timeLeftStr, setTimeLeftStr] = useState<string>('');
@@ -65,7 +65,7 @@ export const MegaBonusModal: React.FC<MegaBonusModalProps> = ({ isOpen, onClose 
 
   if (!isOpen) return null;
 
-  const isEnabled = adminSettings.megaBonusEnabled ?? true;
+  const isEnabled = isCloudConnected && adminSettings.megaBonusEnabled === true;
   const bonusAmount = adminSettings.megaBonusAmount || 100;
   const totalLimit = adminSettings.megaBonusTotalLimit || 100;
   const claimedCount = adminSettings.megaBonusClaimedCount || 0;
@@ -292,6 +292,18 @@ export const MegaBonusModal: React.FC<MegaBonusModalProps> = ({ isOpen, onClose 
             </div>
           )}
 
+          {!hasClaimed && !isEnabled && (
+            <div className="rounded-2xl bg-slate-800/80 border border-slate-700 p-3 flex items-center gap-2.5 text-slate-300">
+              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+              <div className="text-[11px]">
+                <p className="font-black">Mega Bonus Closed</p>
+                <p className="text-slate-400 text-[10px]">
+                  This bonus is currently paused by Admin. It will appear when enabled from Admin Panel!
+                </p>
+              </div>
+            </div>
+          )}
+
           {!hasClaimed && isExpired && (
             <div className="rounded-2xl bg-slate-800/80 border border-slate-700 p-3 flex items-center gap-2.5 text-slate-300">
               <Clock className="w-5 h-5 text-slate-400 shrink-0" />
@@ -361,7 +373,9 @@ export const MegaBonusModal: React.FC<MegaBonusModalProps> = ({ isOpen, onClose 
                 <>
                   <Star className="w-4 h-4 fill-current" />
                   <span>
-                    {isQuotaFull
+                    {!isEnabled
+                      ? 'Closed by Admin'
+                      : isQuotaFull
                       ? 'Quota Full (All Claimed)'
                       : isExpired
                       ? 'Campaign Closed'

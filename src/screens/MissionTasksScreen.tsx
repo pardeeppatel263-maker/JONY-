@@ -43,10 +43,12 @@ export const MissionTasksScreen: React.FC = () => {
     isFreeTrialActive,
     customTasks,
     completeCustomTask,
+    isCloudConnected,
     showToast,
   } = useApp();
   const hasPaidPlan = (activeUserPlans || []).some((p) => p.level > 0);
-  const isTrialExpired = !isFreeTrialActive && !hasPaidPlan;
+  const isFirebaseOffline = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+  const isTrialExpired = (!isFreeTrialActive || isFirebaseOffline) && !hasPaidPlan;
   const [activeFilter, setActiveFilter] = useState<'all' | 'in_progress' | 'completed'>('all');
 
   const pendingSubmissions = taskSubmissions.filter(
@@ -54,6 +56,9 @@ export const MissionTasksScreen: React.FC = () => {
   );
   const approvedSubmissions = taskSubmissions.filter(
     (s) => s.status === 'approved' && s.taskType === 'youtube_video'
+  );
+  const rejectedSubmissions = taskSubmissions.filter(
+    (s) => s.status === 'rejected'
   );
 
   // Multi-Plan Video Missions:
@@ -186,10 +191,14 @@ export const MissionTasksScreen: React.FC = () => {
                 </div>
                 <div className="flex-1">
                   <h4 className="text-xs font-black">
-                    2-Day Free Trial Has Ended (Tasks Locked)
+                    {isFirebaseOffline
+                      ? 'No Active VIP Plan (Firebase Offline)'
+                      : '2-Day Free Trial Has Ended (Tasks Locked)'}
                   </h4>
                   <p className="text-[11px] text-rose-100 leading-snug mt-0.5">
-                    Free starter quota was valid for 2 days. To continue watching daily video tasks and earning rewards, please activate a VIP plan.
+                    {isFirebaseOffline
+                      ? 'While Firebase is offline, only users with a purchased VIP Plan receive their plan tasks. Activate a VIP plan to unlock daily video tasks.'
+                      : 'Free starter quota was valid for 2 days. To continue watching daily video tasks and earning rewards, please activate a VIP plan.'}
                   </p>
                 </div>
               </div>
@@ -261,7 +270,7 @@ export const MissionTasksScreen: React.FC = () => {
                     isAllVideosDone ? 'bg-emerald-500' : 'bg-gradient-to-r from-blue-600 to-indigo-600'
                   }`}
                   style={{
-                    width: `${Math.min(100, (todayVideosWatched / maxDailyVideos) * 100)}%`,
+                    width: `${maxDailyVideos > 0 ? Math.min(100, (todayVideosWatched / maxDailyVideos) * 100) : 0}%`,
                   }}
                 />
               </div>
@@ -402,8 +411,8 @@ export const MissionTasksScreen: React.FC = () => {
                 ))}
               </div>
 
-              {/* Dynamic Custom Tasks Section (Telegram, Apps, Social, Extra Bonuses) */}
-              {customTasks && customTasks.filter((ct) => ct.status === 'active').length > 0 && (
+              {/* Dynamic Custom Tasks Section (Only available when Firebase is online) */}
+              {isCloudConnected && customTasks && customTasks.filter((ct) => ct.status === 'active').length > 0 && (
                 <div className="mt-4 space-y-3">
                   <div className="flex items-center justify-between px-1">
                     <span className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
@@ -663,6 +672,40 @@ export const MissionTasksScreen: React.FC = () => {
                   </div>
                 ))
               )}
+
+              {rejectedSubmissions.length > 0 && (
+                <div className="space-y-2.5 pt-2">
+                  <h4 className="text-[11px] font-black text-rose-700 uppercase tracking-wider px-1">
+                    Rejected Submissions ({rejectedSubmissions.length})
+                  </h4>
+                  {rejectedSubmissions.map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="bg-white rounded-2xl p-3.5 border border-rose-200 shadow-xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center shrink-0">
+                            {getTaskIcon(sub.taskType)}
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-xs font-black text-slate-800 break-words">{sub.title}</h4>
+                            <p className="text-[10px] text-slate-500">Submitted: {sub.submittedAt}</p>
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-lg border border-rose-200 shrink-0">
+                          Rejected
+                        </span>
+                      </div>
+                      {sub.rejectionReason && (
+                        <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 font-medium leading-relaxed break-words whitespace-pre-wrap">
+                          Reason: {sub.rejectionReason}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -683,24 +726,32 @@ export const MissionTasksScreen: React.FC = () => {
                 approvedSubmissions.map((sub) => (
                   <div
                     key={sub.id}
-                    className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs flex items-center justify-between"
+                    className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs space-y-2"
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
-                        {getTaskIcon(sub.taskType)}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
+                          {getTaskIcon(sub.taskType)}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-slate-800 break-words">{sub.title}</h4>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Approved &amp; Added to Wallet</span>
+                          </span>
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-slate-800">{sub.title}</h4>
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600">
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Approved &amp; Added to Wallet</span>
-                        </span>
-                      </div>
+
+                      <span className="text-xs font-black text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100 shrink-0">
+                        +₹{sub.reward}
+                      </span>
                     </div>
 
-                    <span className="text-xs font-black text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                      +₹{sub.reward}
-                    </span>
+                    {sub.approvalReason && (
+                      <div className="p-2.5 bg-emerald-50/80 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 font-medium leading-relaxed break-words whitespace-pre-wrap">
+                        Approved Note: {sub.approvalReason}
+                      </div>
+                    )}
                   </div>
                 ))
               )}

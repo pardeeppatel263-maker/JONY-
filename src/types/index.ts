@@ -273,6 +273,7 @@ export interface PaymentDeposit {
   timestamp?: number;
   status: 'gateway_pending' | 'in_process' | 'approved' | 'rejected';
   rejectionReason?: string;
+  approvalReason?: string;
   gateway?: 'qopay' | 'drampay' | 'manual';
   gatewayOrderId?: string;
   gatewayPayUrl?: string;
@@ -324,6 +325,7 @@ export interface TaskSubmission {
   submittedAt: string;
   status: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
+  approvalReason?: string;
   videoTitle?: string;
   videoUrl?: string;
   surveyAnswers?: Record<number, string>;

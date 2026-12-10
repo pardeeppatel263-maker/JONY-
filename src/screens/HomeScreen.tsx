@@ -46,7 +46,7 @@ export const HomeScreen: React.FC = () => {
   const isRefreshing = app.isRefreshing;
   const isFreeTrialActive = app.isFreeTrialActive ?? true;
   const freeTrialHoursLeft = app.freeTrialHoursLeft ?? 48;
-  const maxDailyVideos = app.maxDailyVideos || 2;
+  const maxDailyVideos = typeof app.maxDailyVideos === 'number' ? app.maxDailyVideos : 0;
   const todayVideosWatched = app.todayVideosWatched || 0;
 
   // Home Screen Announcement / Notice Popup state
@@ -167,7 +167,10 @@ export const HomeScreen: React.FC = () => {
     }
   };
 
-  const spinStatus = getSpinStatus(adminSettings, user);
+  const spinStatus = getSpinStatus(
+    app.isCloudConnected ? adminSettings : { ...adminSettings, spinEnabled: false },
+    user
+  );
 
   const quickActions = [
     {
@@ -312,7 +315,7 @@ export const HomeScreen: React.FC = () => {
                 <span className="text-xs font-black block text-orange-900">
                   Important Notice from Administration
                 </span>
-                <p className="text-[11px] text-orange-800 leading-snug mt-0.5">
+                <p className="text-[11px] text-orange-800 leading-relaxed mt-0.5 break-words whitespace-pre-wrap">
                   {user.adminAlertMessage}
                 </p>
                 <div className="mt-2 flex items-center justify-end">
@@ -327,8 +330,8 @@ export const HomeScreen: React.FC = () => {
             </div>
           )}
 
-          {/* 2-Day Free Trial Notice - Displays ONLY for new users during their active 2-day trial, disappears completely once expired */}
-          {isFreeTrialActive ? (
+          {/* 2-Day Free Trial Notice - Displays ONLY when Firebase is online during active 2-day trial */}
+          {app.isCloudConnected && isFreeTrialActive ? (
             <div className="bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 text-slate-950 p-3 rounded-2xl shadow-xs flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-white/30 backdrop-blur-xs flex items-center justify-center font-black text-sm">
@@ -380,7 +383,19 @@ export const HomeScreen: React.FC = () => {
           )}
 
           {/* Feature 6: Flash Announcement Banner & Broadcast / Mega Bonus Banner */}
-          {adminSettings.flashBannerEnabled && adminSettings.flashBannerText && (
+          {app.isCloudConnected &&
+            adminSettings.flashBannerEnabled === true &&
+            adminSettings.flashBannerText &&
+            !(
+              (adminSettings.flashBannerAction === 'mega_bonus' ||
+                (!adminSettings.flashBannerAction && adminSettings.flashBannerTag?.toLowerCase().includes('mega')) ||
+                adminSettings.flashBannerTag?.toLowerCase().includes('mega')) &&
+              adminSettings.megaBonusEnabled !== true
+            ) &&
+            !(
+              adminSettings.flashBannerAction === 'spin_win' &&
+              adminSettings.spinEnabled !== true
+            ) && (
             <div
               onClick={() => {
                 const act = adminSettings.flashBannerAction;

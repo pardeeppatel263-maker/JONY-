@@ -47,8 +47,7 @@ export const MissionTasksScreen: React.FC = () => {
     showToast,
   } = useApp();
   const hasPaidPlan = (activeUserPlans || []).some((p) => p.level > 0);
-  const isFirebaseOffline = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
-  const isTrialExpired = (!isFreeTrialActive || isFirebaseOffline) && !hasPaidPlan;
+  const isTrialExpired = !isFreeTrialActive && !hasPaidPlan;
   const [activeFilter, setActiveFilter] = useState<'all' | 'in_progress' | 'completed'>('all');
 
   const pendingSubmissions = taskSubmissions.filter(
@@ -191,14 +190,10 @@ export const MissionTasksScreen: React.FC = () => {
                 </div>
                 <div className="flex-1">
                   <h4 className="text-xs font-black">
-                    {isFirebaseOffline
-                      ? 'No Active VIP Plan (Firebase Offline)'
-                      : '2-Day Free Trial Has Ended (Tasks Locked)'}
+                    2-Day Free Trial Has Ended (Tasks Locked)
                   </h4>
                   <p className="text-[11px] text-rose-100 leading-snug mt-0.5">
-                    {isFirebaseOffline
-                      ? 'While Firebase is offline, only users with a purchased VIP Plan receive their plan tasks. Activate a VIP plan to unlock daily video tasks.'
-                      : 'Free starter quota was valid for 2 days. To continue watching daily video tasks and earning rewards, please activate a VIP plan.'}
+                    Free starter quota was valid for 2 days. To continue watching daily video tasks and earning rewards, please activate a VIP plan.
                   </p>
                 </div>
               </div>

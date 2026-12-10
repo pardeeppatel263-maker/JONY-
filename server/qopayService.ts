@@ -212,11 +212,11 @@ export async function getPendingQoPayDepositsFromFirestore(): Promise<any[]> {
       collection(db, 'deposits'),
       where('gateway', '==', 'qopay'),
       where('status', 'in', ['gateway_pending', 'in_process']),
-      limit(25)
+      limit(15)
     );
     const snap = await getDocs(q);
     const now = Date.now();
-    const maxAgeMs = 12 * 60 * 60 * 1000; // 12 hours
+    const maxAgeMs = 2 * 60 * 60 * 1000; // 2 hours
     const pending: any[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data();
@@ -277,9 +277,7 @@ async function findUserByReferralCodeServer(code: string): Promise<{ docId: stri
   if (digits.length >= 10) {
     try {
       const mob10 = digits.slice(-10);
-      const directSnap = await getDocFromServer(doc(db, 'users', mob10)).catch(() =>
-        getDoc(doc(db, 'users', mob10))
-      );
+      const directSnap = await getDoc(doc(db, 'users', mob10));
       if (directSnap.exists()) {
         return { docId: mob10, user: directSnap.data() };
       }
@@ -288,44 +286,20 @@ async function findUserByReferralCodeServer(code: string): Promise<{ docId: stri
     }
   }
 
-  // 2. Indexed Firestore 'in' query across ZT/TV/6-digit candidates
+  // 2. Indexed Firestore 'in' query across ZT/TV/6-digit candidates (never scan entire users collection)
   try {
-    const q = query(collection(db, 'users'), where('referralCode', 'in', candidateCodes), limit(1));
-    const snap = await getDocsFromServer(q).catch(() => getDocs(q));
-    if (!snap.empty) {
-      const d = snap.docs[0];
-      const data = d.data();
-      const docId = normalizeMobile(data?.mobile) || d.id;
-      return { docId, user: data };
-    }
-  } catch (err) {
-    console.warn('[QO-Pay-Firestore] findUserByReferralCodeServer indexed query error:', err);
-  }
-
-  // 3. Fallback collection scan (handles whitespace/lowercase or missing referralCode backfill)
-  try {
-    const allSnap = await getDocsFromServer(collection(db, 'users')).catch(() =>
-      getDocs(collection(db, 'users'))
-    );
-    for (const d of allSnap.docs) {
-      const data = d.data();
-      const cleanMob = normalizeMobile(data?.mobile || d.id);
-      const storedCode = String(data?.referralCode || '').trim().toUpperCase();
-      const fallbackCode = cleanMob ? `ZT${cleanMob.slice(-6)}` : '';
-      if (
-        (storedCode && candidateCodes.includes(storedCode)) ||
-        (!storedCode && fallbackCode && candidateCodes.includes(fallbackCode)) ||
-        (digits.length >= 10 && cleanMob === digits.slice(-10))
-      ) {
-        if (!storedCode && cleanMob && fallbackCode) {
-          data.referralCode = fallbackCode;
-          setDoc(doc(db, 'users', cleanMob), { referralCode: fallbackCode }, { merge: true }).catch(() => {});
-        }
-        return { docId: cleanMob || d.id, user: data };
+    if (candidateCodes.length > 0) {
+      const q = query(collection(db, 'users'), where('referralCode', 'in', candidateCodes), limit(1));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        const d = snap.docs[0];
+        const data = d.data();
+        const docId = normalizeMobile(data?.mobile) || d.id;
+        return { docId, user: data };
       }
     }
   } catch (err) {
-    console.warn('[QO-Pay-Firestore] findUserByReferralCodeServer fallback scan error:', err);
+    console.warn('[QO-Pay-Firestore] findUserByReferralCodeServer indexed query error:', err);
   }
 
   return null;
@@ -528,6 +502,8 @@ export interface FulfillQoPayResult {
   message?: string;
 }
 
+let cachedAdminSettingsForQoPay: { data: any; fetchedAt: number } | null = null;
+
 export async function fulfillQoPayOrder(params: FulfillQoPayParams): Promise<FulfillQoPayResult> {
   const { orderId, utr, source, fallbackMeta } = params;
   const lockKey = orderId || params.depositId || '';
@@ -539,12 +515,18 @@ export async function fulfillQoPayOrder(params: FulfillQoPayParams): Promise<Ful
   inFlightFulfills.add(lockKey);
 
   try {
-    // 1. Load admin settings for auto-approve flag, tiers & plans
+    // 1. Load admin settings (cached 60s on server to avoid repeated Firestore reads)
     let adminSettingsData: any = {};
     try {
-      const settingsSnap = await getDoc(doc(db, 'settings', 'admin'));
-      if (settingsSnap.exists()) {
-        adminSettingsData = settingsSnap.data();
+      const now = Date.now();
+      if (cachedAdminSettingsForQoPay && now - cachedAdminSettingsForQoPay.fetchedAt < 60000) {
+        adminSettingsData = cachedAdminSettingsForQoPay.data;
+      } else {
+        const settingsSnap = await getDoc(doc(db, 'settings', 'admin'));
+        if (settingsSnap.exists()) {
+          adminSettingsData = settingsSnap.data();
+          cachedAdminSettingsForQoPay = { data: adminSettingsData, fetchedAt: now };
+        }
       }
     } catch {}
 

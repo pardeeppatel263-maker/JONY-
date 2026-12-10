@@ -64,10 +64,10 @@ export const RegisterScreen: React.FC = () => {
   const [asyncRefStatus, setAsyncRefStatus] = useState<{ isValid: boolean; referrerName?: string } | null>(null);
   const [isValidatingRef, setIsValidatingRef] = useState(false);
 
-  // Live real-time referral verification with fallback to cloud database
+  // Live real-time referral verification with fallback to cloud database (debounced & length-gated)
   useEffect(() => {
     const code = referralCode.trim();
-    if (!code) {
+    if (!code || code.length < 4) {
       setAsyncRefStatus(null);
       setIsValidatingRef(false);
       return;
@@ -84,9 +84,9 @@ export const RegisterScreen: React.FC = () => {
       const asyncVal = await validateReferralCodeAsync(code);
       setAsyncRefStatus(asyncVal);
       setIsValidatingRef(false);
-    }, 200);
+    }, 600);
     return () => clearTimeout(timer);
-  }, [referralCode, registeredUsers]);
+  }, [referralCode]);
 
   const cleanMobileDigits = (mobile || '').replace(/\D/g, '').slice(-10);
   const isNumberAlreadyRegistered = cleanMobileDigits.length === 10 && isPhoneAlreadyRegistered(cleanMobileDigits);
@@ -591,6 +591,13 @@ export const RegisterScreen: React.FC = () => {
               className="w-full py-2.5 px-3 text-sm font-bold text-amber-900 outline-none placeholder:text-slate-400 tracking-wider"
             />
             {referralCode.trim().length > 0 && (() => {
+              if (referralCode.trim().length < 4) {
+                return (
+                  <span className="pr-3 text-xs font-semibold text-amber-600 flex items-center gap-1 shrink-0">
+                    <span>Enter full code</span>
+                  </span>
+                );
+              }
               if (isValidatingRef || !asyncRefStatus) {
                 return (
                   <span className="pr-3 text-xs font-bold text-amber-600 flex items-center gap-1 shrink-0 animate-pulse">

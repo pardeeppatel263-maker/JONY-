@@ -1319,8 +1319,8 @@ export const AdminPanelScreen: React.FC = () => {
 
     const now = Date.now();
     const trialStart = u.trialStartedAt || u.joinedTimestamp || 0;
-    const isNewEligible = trialStart >= 1792935457000 && Boolean(u.isNewTrialEligible);
-    const autoFreeActive = isNewEligible && (now - trialStart <= 2 * 24 * 60 * 60 * 1000);
+    const isNewEligible = Boolean(u.isNewTrialEligible) && trialStart > 0;
+    const autoFreeActive = isNewEligible && (Math.max(0, now - trialStart) <= 2 * 24 * 60 * 60 * 1000);
     const isFreeActive =
       u.freeTrialOverride === 'enabled'
         ? true

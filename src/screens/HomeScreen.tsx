@@ -330,8 +330,8 @@ export const HomeScreen: React.FC = () => {
             </div>
           )}
 
-          {/* 2-Day Free Trial Notice - Displays ONLY when Firebase is online during active 2-day trial */}
-          {app.isCloudConnected && isFreeTrialActive ? (
+          {/* 2-Day Free Trial Notice - Displays during active 2-day trial */}
+          {isFreeTrialActive ? (
             <div className="bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 text-slate-950 p-3 rounded-2xl shadow-xs flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-white/30 backdrop-blur-xs flex items-center justify-center font-black text-sm">

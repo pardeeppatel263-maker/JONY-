@@ -1484,6 +1484,9 @@ async function startServer() {
     const depositId = opts.depositId || cached?.depositId;
 
     if (cached && (cached.status === 'SUCCESS' || cached.isPaid === true)) {
+      if (cached.fulfilled && cached.fulfillResult) {
+        return cached.fulfillResult;
+      }
       const fulfillRes = await fulfillQoPayOrder({
         orderId,
         depositId,
@@ -1491,7 +1494,7 @@ async function startServer() {
         source: opts.source || 'webhook_cache',
         fallbackMeta: opts.fallbackMeta || cached,
       });
-      return {
+      const resultPayload = {
         success: true,
         isPaid: true,
         status: 'SUCCESS',
@@ -1508,6 +1511,10 @@ async function startServer() {
         planLevel: fulfillRes.planLevel,
         data: cached,
       };
+      if (fulfillRes.credited || fulfillRes.alreadyApproved) {
+        qopayOrders.set(orderId, { ...cached, fulfilled: true, fulfillResult: resultPayload });
+      }
+      return resultPayload;
     }
 
     const endpoint = `${activeBase}/api/order-status`;
@@ -1933,8 +1940,12 @@ async function startServer() {
     });
   }
 
-  // Server-side background poller: ONLY runs when QO Pay gateway is explicitly enabled
+  // Server-side background poller: ONLY polls active in-memory orders and syncs from Firestore at most every 3 minutes
   let isServerPollerRunning = false;
+  let lastFirestorePendingSyncAt = 0;
+  let cachedFirestorePending: any[] = [];
+  const FIRESTORE_PENDING_SYNC_INTERVAL_MS = 3 * 60 * 1000; // 3 minutes
+
   const runServerQoPayPoller = async () => {
     if (!qopayConfig.enabled) return;
     if (isServerPollerRunning) return;
@@ -1943,12 +1954,12 @@ async function startServer() {
       const now = Date.now();
       const pendingTargets = new Map<string, { orderId: string; depositId?: string; createdAt: number; userToken?: string; baseUrl?: string }>();
 
-      // 1. In-memory pending orders
+      // 1. In-memory pending orders (0 Firestore reads)
       for (const [oid, entry] of qopayOrders.entries()) {
         if (!entry || entry.isPaid || entry.status === 'SUCCESS') continue;
         if (entry.status === 'FAILED' || entry.status === 'CANCELLED' || entry.status === 'CANCELED' || entry.status === 'EXPIRED') continue;
-        if (entry.createdAt && now - entry.createdAt > 12 * 60 * 60 * 1000) continue;
-        const pollCooldown = entry.createdAt && now - entry.createdAt > 10 * 60 * 1000 ? 25000 : 5000;
+        if (entry.createdAt && now - entry.createdAt > 2 * 60 * 60 * 1000) continue;
+        const pollCooldown = entry.createdAt && now - entry.createdAt > 10 * 60 * 1000 ? 60000 : 12000;
         if (entry.lastPolledAt && now - entry.lastPolledAt < pollCooldown) continue;
         pendingTargets.set(oid, {
           orderId: oid,
@@ -1959,16 +1970,20 @@ async function startServer() {
         });
       }
 
-      // 2. Firestore pending deposits (survives server restarts)
-      const firestorePending = await getPendingQoPayDepositsFromFirestore();
-      for (const dep of firestorePending) {
+      // 2. Sync pending deposits from Firestore at most once every 3 minutes (instead of every 6 seconds!)
+      if (now - lastFirestorePendingSyncAt >= FIRESTORE_PENDING_SYNC_INTERVAL_MS) {
+        lastFirestorePendingSyncAt = now;
+        cachedFirestorePending = await getPendingQoPayDepositsFromFirestore();
+      }
+      for (const dep of cachedFirestorePending) {
         const oid = dep.qopayOrderId || dep.gatewayOrderId;
         if (!oid || pendingTargets.has(oid)) continue;
         const cached = qopayOrders.get(oid);
         if (cached?.isPaid || cached?.status === 'SUCCESS') continue;
         if (cached?.status === 'FAILED' || cached?.status === 'CANCELLED' || cached?.status === 'EXPIRED') continue;
         const createdAt = Number(dep.timestamp) || now;
-        const pollCooldown = now - createdAt > 10 * 60 * 1000 ? 25000 : 5000;
+        if (now - createdAt > 2 * 60 * 60 * 1000) continue;
+        const pollCooldown = now - createdAt > 10 * 60 * 1000 ? 60000 : 12000;
         if (cached?.lastPolledAt && now - cached.lastPolledAt < pollCooldown) continue;
         pendingTargets.set(oid, {
           orderId: oid,
@@ -2002,8 +2017,8 @@ async function startServer() {
   function syncServerQoPayPollerTimer() {
     if (qopayConfig.enabled) {
       if (!qopayPollerInterval) {
-        qopayPollerInterval = setInterval(runServerQoPayPoller, 6000);
-        setTimeout(runServerQoPayPoller, 1500);
+        qopayPollerInterval = setInterval(runServerQoPayPoller, 15000);
+        setTimeout(runServerQoPayPoller, 2500);
       }
     } else if (qopayPollerInterval) {
       clearInterval(qopayPollerInterval);

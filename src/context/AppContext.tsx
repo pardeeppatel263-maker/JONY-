@@ -1542,6 +1542,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const unsubscribe = onSnapshot(
         usersQuery,
         (snapshot) => {
+          const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (!isBrowserOffline && !snapshot.metadata.fromCache) {
+            setIsCloudConnected(true);
+          }
           const cloudUsers: RegisteredUserAccount[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as RegisteredUserAccount;
@@ -1816,22 +1820,123 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time listener: sync Master Admin Settings from Firestore (UPI ID, Password, limits, etc.)
   useEffect(() => {
+    let lastVerifyAttemptAt = 0;
+    let isMounted = true;
+
+    const applyServerSettings = (cloudSettings: AdminSettings) => {
+      const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];
+      const activePassword = (!cloudSettings.adminPassword || legacyPasswords.includes(cloudSettings.adminPassword))
+        ? 'Gagan@123'
+        : cloudSettings.adminPassword;
+      const mergedSettings = {
+        ...cloudSettings,
+        spinEnabled: cloudSettings.spinEnabled === true,
+        megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
+        flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
+        adminPassword: activePassword,
+        payoutTimingNotice: cloudSettings.payoutTimingNotice || 'Avg. Payout: Within 24hr',
+        withdrawalDaysNotice: cloudSettings.withdrawalDaysNotice || defaultAdminSettings.withdrawalDaysNotice,
+        adminMerchantName: (cloudSettings.adminMerchantName || defaultAdminSettings.adminMerchantName || '').replace(/TaskVibe/gi, 'ZoroTask'),
+        announcementTitle: (cloudSettings.announcementTitle || defaultAdminSettings.announcementTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
+        announcementMessage: (cloudSettings.announcementMessage || defaultAdminSettings.announcementMessage || '').replace(/TaskVibe/gi, 'ZoroTask'),
+        announcementTag: (cloudSettings.announcementTag && cloudSettings.announcementTag !== 'NEW UPDATE') ? cloudSettings.announcementTag : 'NOTICE',
+        youtubeVideoTitle: (cloudSettings.youtubeVideoTitle || defaultAdminSettings.youtubeVideoTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
+        drampayMerchantId: (cloudSettings.drampayMerchantId && cloudSettings.drampayMerchantId.trim() && cloudSettings.drampayMerchantId.trim().toLowerCase() !== 'int32')
+          ? cloudSettings.drampayMerchantId.trim()
+          : defaultAdminSettings.drampayMerchantId,
+        drampaySecretKey: (cloudSettings.drampaySecretKey && cloudSettings.drampaySecretKey.trim())
+          ? cloudSettings.drampaySecretKey.trim()
+          : defaultAdminSettings.drampaySecretKey,
+        manualPaymentEnabled: cloudSettings.manualPaymentEnabled === true,
+      };
+      if (
+        Array.isArray(cloudSettings.plans) &&
+        cloudSettings.plans.length > 0 &&
+        cloudSettings.plansLockedRevision === PLANS_LOCK_REVISION
+      ) {
+        const sorted = sanitizePlansList(cloudSettings.plans);
+        setPlans(sorted);
+        setSelectedPlan((prev) =>
+          prev
+            ? sorted.find((p) => p.id === prev.id || p.level === prev.level) || sorted[1] || sorted[0]
+            : sorted[1] || sorted[0]
+        );
+        safeSetLocalStorage('taskvibe_plans', JSON.stringify(sorted), 'secondary');
+        safeSetLocalStorage('zorotask_plans_lock_rev', PLANS_LOCK_REVISION, 'secondary');
+      }
+      setAdminSettings((prev) => ({
+        ...prev,
+        ...mergedSettings,
+      }));
+      safeSetLocalStorage('taskvibe_admin_settings', JSON.stringify(mergedSettings), 'secondary');
+      // Sync persisted payment gateway credentials from Firestore to backend server
+      if (mergedSettings.drampayMerchantId && mergedSettings.drampaySecretKey) {
+        fetch(getApiUrl('/api/drampay/config'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            merchantId: mergedSettings.drampayMerchantId,
+            secretKey: mergedSettings.drampaySecretKey,
+            baseUrl: mergedSettings.drampayBaseUrl || 'https://drampay.net',
+          }),
+        }).catch(() => {});
+      }
+      if (mergedSettings.qopayUserToken || mergedSettings.qopayEnabled !== undefined) {
+        const isQoPayOn =
+          mergedSettings.qopayEnabled === true || mergedSettings.paymentGatewayProvider === 'qopay';
+        fetch(getApiUrl('/api/qopay/config'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: isQoPayOn,
+            userToken: mergedSettings.qopayUserToken || '',
+            baseUrl: mergedSettings.qopayBaseUrl || 'https://qo-pay.com',
+          }),
+        }).catch(() => {});
+      }
+    };
+
     try {
       const settingsDocRef = doc(db, 'settings', 'admin');
+      const verifyServerSettings = async () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (isMounted) setIsCloudConnected(false);
+          return;
+        }
+        const now = Date.now();
+        if (now - lastVerifyAttemptAt < 15000) return;
+        lastVerifyAttemptAt = now;
+        try {
+          const snap = await getDocFromServer(settingsDocRef);
+          if (!isMounted) return;
+          setIsCloudConnected(true);
+          if (snap.exists()) {
+            applyServerSettings(snap.data() as AdminSettings);
+          }
+        } catch {
+          if (!isMounted) return;
+          setIsCloudConnected(false);
+          setAdminSettings((prev) => ({
+            ...prev,
+            spinEnabled: false,
+            megaBonusEnabled: false,
+            flashBannerEnabled: false,
+          }));
+        }
+      };
+
       const unsubscribe = onSnapshot(
         settingsDocRef,
-        { includeMetadataChanges: true },
         (docSnap) => {
           const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
           const isFromOfflineCache = docSnap.metadata.fromCache && !docSnap.metadata.hasPendingWrites;
           if (isBrowserOffline || isFromOfflineCache) {
-            setIsCloudConnected(false);
-            setAdminSettings((prev) => ({
-              ...prev,
-              spinEnabled: false,
-              megaBonusEnabled: false,
-              flashBannerEnabled: false,
-            }));
+            if (isBrowserOffline) {
+              setIsCloudConnected(false);
+            } else {
+              // WebChannel may still be warming up or blocked; verify once via REST getDocFromServer
+              void verifyServerSettings();
+            }
             // Allow cached VIP plans to stay updated offline without enabling promo flags
             if (docSnap.exists()) {
               const cachedSettings = docSnap.data() as AdminSettings;
@@ -1848,77 +1953,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           setIsCloudConnected(true);
           if (docSnap.exists()) {
-            const cloudSettings = docSnap.data() as AdminSettings;
-            const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];
-            const activePassword = (!cloudSettings.adminPassword || legacyPasswords.includes(cloudSettings.adminPassword))
-              ? 'Gagan@123'
-              : cloudSettings.adminPassword;
-            const mergedSettings = {
-              ...cloudSettings,
-              spinEnabled: cloudSettings.spinEnabled === true,
-              megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
-              flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
-              adminPassword: activePassword,
-              payoutTimingNotice: cloudSettings.payoutTimingNotice || 'Avg. Payout: Within 24hr',
-              withdrawalDaysNotice: cloudSettings.withdrawalDaysNotice || defaultAdminSettings.withdrawalDaysNotice,
-              adminMerchantName: (cloudSettings.adminMerchantName || defaultAdminSettings.adminMerchantName || '').replace(/TaskVibe/gi, 'ZoroTask'),
-              announcementTitle: (cloudSettings.announcementTitle || defaultAdminSettings.announcementTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
-              announcementMessage: (cloudSettings.announcementMessage || defaultAdminSettings.announcementMessage || '').replace(/TaskVibe/gi, 'ZoroTask'),
-              announcementTag: (cloudSettings.announcementTag && cloudSettings.announcementTag !== 'NEW UPDATE') ? cloudSettings.announcementTag : 'NOTICE',
-              youtubeVideoTitle: (cloudSettings.youtubeVideoTitle || defaultAdminSettings.youtubeVideoTitle || '').replace(/TaskVibe/gi, 'ZoroTask'),
-              drampayMerchantId: (cloudSettings.drampayMerchantId && cloudSettings.drampayMerchantId.trim() && cloudSettings.drampayMerchantId.trim().toLowerCase() !== 'int32')
-                ? cloudSettings.drampayMerchantId.trim()
-                : defaultAdminSettings.drampayMerchantId,
-              drampaySecretKey: (cloudSettings.drampaySecretKey && cloudSettings.drampaySecretKey.trim())
-                ? cloudSettings.drampaySecretKey.trim()
-                : defaultAdminSettings.drampaySecretKey,
-              manualPaymentEnabled: cloudSettings.manualPaymentEnabled === true,
-            };
-            if (
-              Array.isArray(cloudSettings.plans) &&
-              cloudSettings.plans.length > 0 &&
-              cloudSettings.plansLockedRevision === PLANS_LOCK_REVISION
-            ) {
-              const sorted = sanitizePlansList(cloudSettings.plans);
-              setPlans(sorted);
-              setSelectedPlan((prev) =>
-                prev
-                  ? sorted.find((p) => p.id === prev.id || p.level === prev.level) || sorted[1] || sorted[0]
-                  : sorted[1] || sorted[0]
-              );
-              safeSetLocalStorage('taskvibe_plans', JSON.stringify(sorted), 'secondary');
-              safeSetLocalStorage('zorotask_plans_lock_rev', PLANS_LOCK_REVISION, 'secondary');
-            }
-            setAdminSettings((prev) => ({
-              ...prev,
-              ...mergedSettings,
-            }));
-            safeSetLocalStorage('taskvibe_admin_settings', JSON.stringify(mergedSettings), 'secondary');
-            // Sync persisted payment gateway credentials from Firestore to backend server
-            if (mergedSettings.drampayMerchantId && mergedSettings.drampaySecretKey) {
-              fetch(getApiUrl('/api/drampay/config'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  merchantId: mergedSettings.drampayMerchantId,
-                  secretKey: mergedSettings.drampaySecretKey,
-                  baseUrl: mergedSettings.drampayBaseUrl || 'https://drampay.net',
-                }),
-              }).catch(() => {});
-            }
-            if (mergedSettings.qopayUserToken || mergedSettings.qopayEnabled !== undefined) {
-              const isQoPayOn =
-                mergedSettings.qopayEnabled === true || mergedSettings.paymentGatewayProvider === 'qopay';
-              fetch(getApiUrl('/api/qopay/config'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  enabled: isQoPayOn,
-                  userToken: mergedSettings.qopayUserToken || '',
-                  baseUrl: mergedSettings.qopayBaseUrl || 'https://qo-pay.com',
-                }),
-              }).catch(() => {});
-            }
+            applyServerSettings(docSnap.data() as AdminSettings);
           }
         },
         (error) => {
@@ -1933,6 +1968,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       );
 
+      // Fallback probe if stream stays quiet or cached for >2.5s while online
+      const fallbackProbeTimer = setTimeout(() => {
+        if (isMounted && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          void verifyServerSettings();
+        }
+      }, 2500);
+
       const handleOffline = () => {
         setIsCloudConnected(false);
         setAdminSettings((prev) => ({
@@ -1943,33 +1985,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       };
       const handleOnline = async () => {
-        try {
-          const snap = await getDocFromServer(settingsDocRef);
-          setIsCloudConnected(true);
-          if (snap.exists()) {
-            const cloudSettings = snap.data() as AdminSettings;
-            setAdminSettings((prev) => ({
-              ...prev,
-              ...cloudSettings,
-              spinEnabled: cloudSettings.spinEnabled === true,
-              megaBonusEnabled: cloudSettings.megaBonusEnabled === true,
-              flashBannerEnabled: cloudSettings.flashBannerEnabled === true,
-            }));
-          }
-        } catch {
-          setIsCloudConnected(false);
-          setAdminSettings((prev) => ({
-            ...prev,
-            spinEnabled: false,
-            megaBonusEnabled: false,
-            flashBannerEnabled: false,
-          }));
-        }
+        lastVerifyAttemptAt = 0;
+        await verifyServerSettings();
       };
       window.addEventListener('offline', handleOffline);
       window.addEventListener('online', handleOnline);
 
       return () => {
+        isMounted = false;
+        clearTimeout(fallbackProbeTimer);
         unsubscribe();
         window.removeEventListener('offline', handleOffline);
         window.removeEventListener('online', handleOnline);
@@ -5241,12 +5265,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // Fetch admin settings cache-first (keeps promo toggles off when offline)
+      // Fetch admin settings from server on manual refresh (1 single doc read, 10s cooldown)
       try {
-        const settingsSnap = await getDoc(doc(db, 'settings', 'admin'));
-        if (!settingsSnap.metadata.fromCache && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-          setIsCloudConnected(true);
-        }
+        const settingsSnap = await getDocFromServer(doc(db, 'settings', 'admin'));
+        setIsCloudConnected(true);
         if (settingsSnap.exists()) {
           const cloudSettings = settingsSnap.data() as AdminSettings;
           const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];

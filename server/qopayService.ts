@@ -212,7 +212,7 @@ export async function getPendingQoPayDepositsFromFirestore(): Promise<any[]> {
       collection(db, 'deposits'),
       where('gateway', '==', 'qopay'),
       where('status', 'in', ['gateway_pending', 'in_process']),
-      limit(15)
+      limit(50)
     );
     const snap = await getDocs(q);
     const now = Date.now();

@@ -61,6 +61,37 @@ export function buildReferrerIdentifiers(
   return ids;
 }
 
+/**
+ * Generates exact string variants (uppercase, lowercase, ZT/TV, 6-digit, 10-digit, +91 mobile)
+ * for case-sensitive Firestore `where('referredBy', 'in', ...)` queries.
+ */
+export function buildFirestoreReferrerQueryValues(
+  u: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'> | null | undefined,
+  includeExtendedVariants = true
+): string[] {
+  const baseIds = buildReferrerIdentifiers(u);
+  const queryVals = new Set<string>();
+
+  baseIds.forEach((id) => {
+    if (!id) return;
+    queryVals.add(id);
+    if (includeExtendedVariants) {
+      const lower = id.toLowerCase();
+      if (lower !== id) queryVals.add(lower);
+    }
+  });
+
+  if (includeExtendedVariants) {
+    const cleanMob = normalizeMobile10(u?.mobile);
+    if (cleanMob.length === 10) {
+      queryVals.add(`+91 ${cleanMob}`);
+      queryVals.add(`+91${cleanMob}`);
+    }
+  }
+
+  return Array.from(queryVals).filter(Boolean);
+}
+
 export function doesReferredByMatchUser(
   referredBy: string | undefined,
   parentIdentifiers: Set<string>

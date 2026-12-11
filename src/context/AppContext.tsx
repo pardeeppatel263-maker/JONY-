@@ -16,7 +16,9 @@ import {
   getDocsFromServer,
   query,
   where,
+  orderBy,
   limit,
+  documentId,
   runTransaction,
 } from 'firebase/firestore';
 import {
@@ -59,7 +61,7 @@ import {
 } from '../utils/qopay';
 import { cleanFirestoreData } from '../utils/cleanFirestoreData';
 import { generateDirectUtr, formatDisplayUtr } from '../utils/utrUtils';
-import { buildReferrerIdentifiers } from '../utils/referralUtils';
+import { buildReferrerIdentifiers, buildFirestoreReferrerQueryValues } from '../utils/referralUtils';
 
 // Cutoff timestamp for 2-day free trial eligibility:
 // All accounts registered prior to this timestamp have their trial expired (removed from screen).
@@ -1446,39 +1448,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const lastTeamFetchAtRef = useRef<number>(0);
+  const lastTeamFetchKeyRef = useRef<string>('');
 
-  // Targeted downline team loader: fetches ONLY Level 1-3 referrals for the current user (never scans entire users collection)
+  // Targeted downline team loader: fetches Level 1-8 referrals for the current user from live Firestore
   const fetchDownlineTeamFromFirestore = async (
     targetUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'> | null | undefined,
     force = false
   ): Promise<RegisteredUserAccount[]> => {
     if (!targetUser?.mobile) return [];
+    const selfMob = normalizeMobile(targetUser.mobile);
+    const normCode = (targetUser.referralCode || '').trim().toUpperCase();
+    const fetchKey = `${selfMob}:${normCode}`;
     const now = Date.now();
-    if (!force && now - lastTeamFetchAtRef.current < 60000) {
+    if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < 10000) {
       return [];
     }
+    lastTeamFetchKeyRef.current = fetchKey;
     lastTeamFetchAtRef.current = now;
 
     const collected = new Map<string, RegisteredUserAccount>();
-    const selfMob = normalizeMobile(targetUser.mobile);
     if (selfMob) collected.set(selfMob, targetUser as RegisteredUserAccount);
 
-    const queryByReferrers = async (ids: Set<string>): Promise<RegisteredUserAccount[]> => {
-      const idList = Array.from(ids).filter(Boolean);
+    const queryByReferrers = async (idValues: string[]): Promise<RegisteredUserAccount[]> => {
+      const idList = Array.from(new Set(idValues)).filter(Boolean);
       if (idList.length === 0) return [];
       const found: RegisteredUserAccount[] = [];
-      // Query up to 3 chunks of 10 identifiers per level
-      for (let i = 0; i < Math.min(idList.length, 30); i += 10) {
+      for (let i = 0; i < Math.min(idList.length, 200); i += 10) {
         const chunk = idList.slice(i, i + 10);
         try {
-          const snap = await getDocs(
-            query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(100))
-          );
+          const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(100));
+          const snap = await getDocsFromServer(q).catch(() => getDocs(q));
           snap.forEach((d) => {
             const data = d.data() as RegisteredUserAccount;
             const mob = normalizeMobile(data?.mobile || d.id);
             if (mob && !collected.has(mob)) {
               if (!data.mobile && mob.length === 10) data.mobile = `+91 ${mob}`;
+              if (!data.referralCode && mob.length >= 6) data.referralCode = `ZT${mob.slice(-6)}`;
               collected.set(mob, data);
               found.push(data);
             }
@@ -1489,13 +1494,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     try {
-      const l1 = await queryByReferrers(buildReferrerIdentifiers(targetUser));
-      const l1Ids = new Set<string>();
-      l1.forEach((u) => buildReferrerIdentifiers(u).forEach((id) => l1Ids.add(id)));
-      const l2 = await queryByReferrers(l1Ids);
-      const l2Ids = new Set<string>();
-      l2.forEach((u) => buildReferrerIdentifiers(u).forEach((id) => l2Ids.add(id)));
-      await queryByReferrers(l2Ids);
+      let frontierUsers = await queryByReferrers(buildFirestoreReferrerQueryValues(targetUser, true));
+      for (let depth = 2; depth <= 8 && frontierUsers.length > 0; depth++) {
+        const nextQueryIds: string[] = [];
+        frontierUsers.forEach((u) => {
+          buildFirestoreReferrerQueryValues(u, true).forEach((id) => nextQueryIds.push(id));
+        });
+        frontierUsers = await queryByReferrers(nextQueryIds);
+      }
 
       const teamList = Array.from(collected.values());
       if (teamList.length > 0) {
@@ -1525,20 +1531,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // For Referral & Team screens, fetch ONLY the user's own downline (never attach a full-collection listener)
+  // Load user's downline team on login/session boot AND refresh live whenever Referral/Team screen opens
   useEffect(() => {
-    if ((currentScreen === 'referral_earn' || isTeamModalOpen) && isLoggedIn && user?.mobile) {
-      fetchDownlineTeamFromFirestore(user);
-    }
-  }, [currentScreen, isTeamModalOpen, isLoggedIn, user?.mobile]);
+    if (!isLoggedIn || !user?.mobile) return;
+    const isTeamView = currentScreen === 'referral_earn' || isTeamModalOpen;
+    fetchDownlineTeamFromFirestore(user, isTeamView);
+  }, [currentScreen, isTeamModalOpen, isLoggedIn, user?.mobile, user?.referralCode, isCloudConnected]);
 
   const isAdminScreen = currentScreen === 'admin';
 
-  // Real-time listener: sync registered users ONLY when Admin Panel is active (bounded, no writes inside listener)
+  // Real-time listener: sync registered users ONLY when Admin Panel is active (newest first, bounded)
   useEffect(() => {
     if (!isAdminScreen) return;
     try {
-      const usersQuery = query(collection(db, 'users'), limit(150));
+      const usersQuery = query(collection(db, 'users'), orderBy('joinedTimestamp', 'desc'), limit(300));
       const unsubscribe = onSnapshot(
         usersQuery,
         (snapshot) => {
@@ -1629,7 +1635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const mobileVariants = getMobileVariants(user.mobile);
       const depositsQuery = isAdminScreen
-        ? query(collection(db, 'deposits'), limit(100))
+        ? query(collection(db, 'deposits'), orderBy('timestamp', 'desc'), limit(250))
         : mobileVariants.length > 0
         ? query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(30))
         : query(collection(db, 'deposits'), where('userMobile', '==', user.mobile), limit(30));
@@ -1735,7 +1741,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         (error) => {
           console.warn('Firestore deposits onSnapshot error:', error);
-          setIsCloudConnected(false);
         }
       );
       return () => unsubscribe();
@@ -1744,13 +1749,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isAdminScreen, isLoggedIn, user.mobile]);
 
-  // Real-time listener: sync support tickets (bounded, avoids re-subscribing on tab switches)
+  // Real-time listener: sync support tickets (newest first for admin, bounded for users)
   useEffect(() => {
     if (!isAdminScreen && (!isLoggedIn || !user.mobile)) return;
     try {
       const mobileVariants = getMobileVariants(user.mobile);
       const ticketsQuery = isAdminScreen
-        ? query(collection(db, 'support_tickets'), limit(80))
+        ? query(collection(db, 'support_tickets'), orderBy(documentId(), 'desc'), limit(150))
         : mobileVariants.length > 0
         ? query(collection(db, 'support_tickets'), where('userMobile', 'in', mobileVariants), limit(25))
         : query(collection(db, 'support_tickets'), where('userMobile', '==', user.mobile), limit(25));
@@ -2085,7 +2090,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const mobileVariants = getMobileVariants(user.mobile);
       const subsQuery = isAdminScreen
-        ? query(collection(db, 'task_submissions'), limit(100))
+        ? query(collection(db, 'task_submissions'), orderBy(documentId(), 'desc'), limit(250))
         : mobileVariants.length > 0
         ? query(collection(db, 'task_submissions'), where('userMobile', 'in', mobileVariants), limit(30))
         : query(collection(db, 'task_submissions'), where('userMobile', '==', user.mobile), limit(30));
@@ -2168,7 +2173,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let cancelled = false;
     (async () => {
       try {
-        const snapshot = await getDocs(query(collection(db, 'admin_audit_logs'), limit(80)));
+        const snapshot = await getDocs(query(collection(db, 'admin_audit_logs'), orderBy('timestamp', 'desc'), limit(100)));
         if (cancelled) return;
         const list: AdminAuditLog[] = [];
         snapshot.forEach((docSnap) => {
@@ -3241,7 +3246,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Generate unique referral code for this new user (verified against memory & Firestore when online)
     let newReferralCode = `ZT${Math.floor(100000 + Math.random() * 900000)}`;
-    const canCheckCloudCollision = isCloudConnected && (typeof navigator === 'undefined' || navigator.onLine !== false);
+    const canCheckCloudCollision = typeof navigator === 'undefined' || navigator.onLine !== false;
     for (let attempt = 0; attempt < 4; attempt++) {
       const existsInMem = registeredUsers.some(
         (u) => u.referralCode && u.referralCode.trim().toUpperCase() === newReferralCode
@@ -3269,8 +3274,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const initialTxs: TransactionItem[] = [];
 
-    const normalizedReferredBy = matchedReferrer?.referralCode
+    const matchedReferrerMobClean = normalizeMobile(matchedReferrer?.mobile || matchedReferrerDocId);
+    const normalizedReferredBy = matchedReferrer?.referralCode?.trim()
       ? matchedReferrer.referralCode.trim().toUpperCase()
+      : matchedReferrer && matchedReferrerMobClean.length >= 6
+      ? `ZT${matchedReferrerMobClean.slice(-6)}`
       : cleanRefCode === 'ZOROTASK123' || cleanRefCode === 'TV982143' || cleanRefCode === 'TASKVIBE123'
       ? 'ZT982143'
       : /^\d{6}$/.test(cleanRefCode)
@@ -3477,14 +3485,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (match) {
       return { isValid: true, referrerName: match.name || 'Member' };
     }
-    const isOfflineNow = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOfflineNow && isValidReferralFormat(clean)) {
       return { isValid: true, referrerName: 'Invite Code' };
     }
     return { isValid: false };
   };
 
-  // Helper to resolve an upline user authoritatively from Firestore (with memory & cache-first lookup to save quota)
+  // Helper to resolve an upline user authoritatively from Firestore (never blocked by isCloudConnected)
   const referralLookupCacheRef = useRef<Map<string, { res: { user: RegisteredUserAccount; docId: string; lookupError?: boolean } | null; ts: number }>>(new Map());
 
   const findUserByReferralCode = async (
@@ -3515,12 +3523,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       new Set<string>([
         clean,
         clean.toLowerCase(),
-        ...(digits.length === 6 ? [`ZT${digits}`, `zt${digits}`, `TV${digits}`, digits] : []),
+        ...(digits.length === 6 ? [`ZT${digits}`, `zt${digits}`, `TV${digits}`, `tv${digits}`, digits] : []),
         ...(clean.startsWith('ZT') || clean.startsWith('TV')
-          ? [clean.slice(2), `ZT${clean.slice(2)}`, `zt${clean.slice(2)}`, `TV${clean.slice(2)}`]
+          ? [clean.slice(2), `ZT${clean.slice(2)}`, `zt${clean.slice(2)}`, `TV${clean.slice(2)}`, `tv${clean.slice(2)}`]
           : []),
       ])
-    ).filter(Boolean).slice(0, 10);
+    ).filter(Boolean);
 
     // 0. Check local memory first (including derived ZT/TV codes for legacy profiles without referralCode field)
     const inMem = registeredUsers.find((u) => {
@@ -3541,8 +3549,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return res;
     }
 
-    const isOfflineNow = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
-    if (isOfflineNow) {
+    const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isBrowserOffline) {
       return {
         user: { ...emptyUser, referralCode: clean, name: 'Invite Code' } as RegisteredUserAccount,
         docId: '',
@@ -3551,17 +3559,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     let hadCloudError = false;
-    const withTimeout = <T,>(promise: Promise<T>, ms = 3500): Promise<T> =>
+    const withTimeout = <T,>(promise: Promise<T>, ms = 4500): Promise<T> =>
       Promise.race([
         promise,
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('firestore-timeout')), ms)),
       ]);
 
-    // 1. Direct lookup if user entered inviter's 10-digit mobile number (cache-aware getDoc/getDocs)
+    // 1. Direct lookup if user entered inviter's 10-digit mobile number (server-first with cache fallback)
     if (digits.length >= 10) {
       try {
         const mob10 = digits.slice(-10);
-        const directSnap = await withTimeout(getDoc(doc(db, 'users', mob10)));
+        const directRef = doc(db, 'users', mob10);
+        const directSnap = await withTimeout(getDocFromServer(directRef).catch(() => getDoc(directRef)));
         if (directSnap.exists()) {
           const cloudData = directSnap.data() as RegisteredUserAccount;
           const res = { user: cloudData, docId: mob10 };
@@ -3570,9 +3579,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const mVariants = getMobileVariants(mob10);
         if (mVariants.length > 0) {
-          const mSnap = await withTimeout(
-            getDocs(query(collection(db, 'users'), where('mobile', 'in', mVariants), limit(1)))
-          );
+          const mq = query(collection(db, 'users'), where('mobile', 'in', mVariants), limit(1));
+          const mSnap = await withTimeout(getDocsFromServer(mq).catch(() => getDocs(mq)));
           if (!mSnap.empty) {
             const d = mSnap.docs[0];
             const cloudData = d.data() as RegisteredUserAccount;
@@ -3587,12 +3595,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // 2. Indexed Firestore query (cache-aware to minimize quota consumption)
+    // 2. Indexed Firestore query in chunks of 10 (server-first so newly registered referrers resolve immediately)
     try {
-      if (candidateCodes.length > 0) {
-        const qSnap = await withTimeout(
-          getDocs(query(collection(db, 'users'), where('referralCode', 'in', candidateCodes), limit(1)))
-        );
+      for (let i = 0; i < candidateCodes.length; i += 10) {
+        const chunk = candidateCodes.slice(i, i + 10);
+        const q = query(collection(db, 'users'), where('referralCode', 'in', chunk), limit(1));
+        const qSnap = await withTimeout(getDocsFromServer(q).catch(() => getDocs(q)));
         if (!qSnap.empty) {
           const docSnap = qSnap.docs[0];
           const cloudData = docSnap.data() as RegisteredUserAccount;
@@ -5336,10 +5344,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       } catch {}
 
-      // Fetch registered users ONLY when Admin Panel is active (bounded)
+      // Fetch registered users ONLY when Admin Panel is active (newest first, bounded)
       if (currentScreen === 'admin') {
         try {
-          const usersSnap = await getDocs(query(collection(db, 'users'), limit(150)));
+          const usersSnap = await getDocs(query(collection(db, 'users'), orderBy('joinedTimestamp', 'desc'), limit(300)));
           if (!usersSnap.empty) {
             const fetchedUsers = usersSnap.docs.map((d) => d.data() as RegisteredUserAccount);
             setRegisteredUsers(fetchedUsers);
@@ -5352,14 +5360,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {
           console.warn(e);
         }
+      } else if (isLoggedIn && user?.mobile) {
+        await fetchDownlineTeamFromFirestore(user, true);
       }
 
-      // Fetch deposits safely (bounded; all for admin, or current user's deposits only)
+      // Fetch deposits safely (newest first for admin, or current user's deposits only)
       try {
         const mobileVariants = getMobileVariants(user.mobile);
         const depSnap =
           currentScreen === 'admin'
-            ? await getDocs(query(collection(db, 'deposits'), limit(100)))
+            ? await getDocs(query(collection(db, 'deposits'), orderBy('timestamp', 'desc'), limit(250)))
             : mobileVariants.length > 0
             ? await getDocs(query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(30)))
             : null;

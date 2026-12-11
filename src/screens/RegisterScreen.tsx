@@ -64,6 +64,14 @@ export const RegisterScreen: React.FC = () => {
   const [asyncRefStatus, setAsyncRefStatus] = useState<{ isValid: boolean; referrerName?: string } | null>(null);
   const [isValidatingRef, setIsValidatingRef] = useState(false);
 
+  // Sync URL/deep-link invite code if it arrives after initial mount
+  useEffect(() => {
+    const pending = (pendingInviteCode || '').trim();
+    if (pending && !referralCode.trim()) {
+      setReferralCode(pending);
+    }
+  }, [pendingInviteCode]);
+
   // Live real-time referral verification with fallback to cloud database (debounced & length-gated)
   useEffect(() => {
     const code = referralCode.trim();
@@ -78,15 +86,21 @@ export const RegisterScreen: React.FC = () => {
       setIsValidatingRef(false);
       return;
     }
+    let cancelled = false;
     setAsyncRefStatus(null);
     setIsValidatingRef(true);
     const timer = setTimeout(async () => {
       const asyncVal = await validateReferralCodeAsync(code);
-      setAsyncRefStatus(asyncVal);
-      setIsValidatingRef(false);
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [referralCode]);
+      if (!cancelled) {
+        setAsyncRefStatus(asyncVal);
+        setIsValidatingRef(false);
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [referralCode, registeredUsers]);
 
   const cleanMobileDigits = (mobile || '').replace(/\D/g, '').slice(-10);
   const isNumberAlreadyRegistered = cleanMobileDigits.length === 10 && isPhoneAlreadyRegistered(cleanMobileDigits);
@@ -586,7 +600,7 @@ export const RegisterScreen: React.FC = () => {
               onChange={(e) => {
                 setAsyncRefStatus(null);
                 let val = e.target.value.trim();
-                const linkMatch = val.match(/[?&](?:invite|ref)=([^&#\s]+)/i);
+                const linkMatch = val.match(/[?&](?:invite|ref)=([A-Za-z0-9_-]+)/i);
                 if (linkMatch && linkMatch[1]) {
                   try {
                     val = decodeURIComponent(linkMatch[1]);

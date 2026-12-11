@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { AppHeader } from '../components/AppHeader';
 import { BottomNav } from '../components/BottomNav';
 import { buildTeamHierarchy } from '../utils/referralUtils';
+import { getPublicAppUrl } from '../utils/drampay';
 import {
   Copy,
   Share2,
@@ -25,10 +26,7 @@ export const ReferralEarnScreen: React.FC = () => {
   const referralCode =
     (user.referralCode && user.referralCode.trim().toUpperCase()) ||
     (cleanMob.length >= 6 ? `ZT${cleanMob.slice(-6)}` : 'ZT982143');
-  const referralLink =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}?invite=${referralCode}`
-      : `https://zorotask.app/?invite=${referralCode}`;
+  const referralLink = `${getPublicAppUrl()}/?invite=${encodeURIComponent(referralCode)}`;
 
   const { directTeam, tier2Team, tier3PlusTeam, totalMembers: totalTeamCount } = useMemo(
     () => buildTeamHierarchy({ referralCode, mobile: user.mobile }, registeredUsers),
@@ -41,23 +39,34 @@ export const ReferralEarnScreen: React.FC = () => {
     setIsSyncing(false);
   };
 
-  const handleShare = () => {
-    const shareMessage = `Join ZoroTask and earn daily rewards! 🎁\n\nClick my invite link to register with code ${referralCode}: ${referralLink}`;
+  const handleShare = async () => {
+    const shareMessage = `Join ZoroTask and earn daily rewards! 🎁\n\nRegister with my invite code *${referralCode}* using this official link:\n${referralLink}`;
 
-    if (navigator.share) {
-      navigator
-        .share({
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
           title: 'Join ZoroTask and Earn Daily Rewards!',
           text: shareMessage,
           url: referralLink,
-        })
-        .catch(() => {
-          copyText(referralLink, 'Referral invite link');
         });
-    } else {
-      copyText(referralLink, 'Referral invite link');
-      showToast('✓ Referral invite link copied! Send it on WhatsApp to invite friends.');
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
     }
+
+    copyText(shareMessage, 'Invite message & link');
+    showToast('✓ Official invite link copied! Opening WhatsApp...');
+    try {
+      const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareMessage)}`;
+      const a = document.createElement('a');
+      a.href = waUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {}
   };
 
   return (

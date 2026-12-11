@@ -50,7 +50,7 @@ import {
   initialNotifications,
 } from '../data/initialData';
 import { getFormattedDayInfo } from '../utils/dateUtils';
-import { getApiUrl, callDirectDramPayPayin } from '../utils/drampay';
+import { getApiUrl, getPublicAppUrl, callDirectDramPayPayin } from '../utils/drampay';
 import {
   callDirectQoPayCreateOrder,
   callDirectQoPayStatusCheck,
@@ -1532,11 +1532,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentScreen, isTeamModalOpen, isLoggedIn, user?.mobile]);
 
+  const isAdminScreen = currentScreen === 'admin';
+
   // Real-time listener: sync registered users ONLY when Admin Panel is active (bounded, no writes inside listener)
   useEffect(() => {
-    if (currentScreen !== 'admin') return;
+    if (!isAdminScreen) return;
     try {
-      const usersQuery = query(collection(db, 'users'), limit(300));
+      const usersQuery = query(collection(db, 'users'), limit(150));
       const unsubscribe = onSnapshot(
         usersQuery,
         (snapshot) => {
@@ -1574,9 +1576,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.warn('Could not attach Firestore users listener:', err);
     }
-  }, [currentScreen]);
+  }, [isAdminScreen]);
 
-  // Real-time deletion guard: ONLY terminates session if Admin explicitly created a tombstone in 'deleted_accounts'
+  // One-time deletion guard check on login/session boot (saves a persistent real-time listener per active user)
   useEffect(() => {
     const activeMob = localStorage.getItem('taskvibe_active_mobile');
     const authVal = localStorage.getItem('taskvibe_auth');
@@ -1584,48 +1586,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanActive = normalizeMobile(activeMob);
     if (!cleanActive || cleanActive === '9876543210' || cleanActive === '9999999999') return;
 
-    try {
-      const delDocRef = doc(db, 'deleted_accounts', cleanActive);
-      const unsub = onSnapshot(
-        delDocRef,
-        (snap) => {
-          // Strictly require authoritative server confirmation (not cached) and active online connectivity
-          if (snap.exists() && snap.data()?.deletedByAdmin && !snap.metadata.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-            console.warn(`[ZoroTask] User (+91 ${cleanActive}) was confirmed deleted by Admin in deleted_accounts.`);
-            logout();
-            try {
-              localStorage.removeItem('taskvibe_auth');
-              localStorage.removeItem('taskvibe_active_mobile');
-              localStorage.removeItem('taskvibe_user');
-              localStorage.removeItem('taskvibe_txs');
-              localStorage.removeItem('taskvibe_screen');
-            } catch {}
-            showToast('⚠️ Your account was permanently deleted by Admin. Please register as a new user.');
-            setCurrentScreen('register');
-            setHistoryStack(['register']);
-          }
-        },
-        (err) => {
-          console.warn('deleted_accounts listener error (ignored):', err);
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(db, 'deleted_accounts', cleanActive));
+        if (
+          !cancelled &&
+          snap.exists() &&
+          snap.data()?.deletedByAdmin &&
+          !snap.metadata.fromCache &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
+          console.warn(`[ZoroTask] User (+91 ${cleanActive}) was confirmed deleted by Admin in deleted_accounts.`);
+          logout();
+          try {
+            localStorage.removeItem('taskvibe_auth');
+            localStorage.removeItem('taskvibe_active_mobile');
+            localStorage.removeItem('taskvibe_user');
+            localStorage.removeItem('taskvibe_txs');
+            localStorage.removeItem('taskvibe_screen');
+          } catch {}
+          showToast('⚠️ Your account was permanently deleted by Admin. Please register as a new user.');
+          setCurrentScreen('register');
+          setHistoryStack(['register']);
         }
-      );
-      return () => unsub();
-    } catch (e) {
-      console.warn('Could not attach deleted_accounts listener:', e);
-    }
+      } catch (e) {
+        console.warn('deleted_accounts check error (ignored):', e);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [isLoggedIn]);
 
-  // Real-time listener: sync deposits (bounded, all for admin, or current user only)
+  // Real-time listener: sync deposits (bounded, depends on isAdminScreen—NOT currentScreen—so tab switches never re-fetch)
   useEffect(() => {
-    if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
+    if (!isAdminScreen && (!isLoggedIn || !user.mobile)) return;
     try {
       const mobileVariants = getMobileVariants(user.mobile);
-      const depositsQuery =
-        currentScreen === 'admin'
-          ? query(collection(db, 'deposits'), limit(200))
-          : mobileVariants.length > 0
-          ? query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(50))
-          : query(collection(db, 'deposits'), where('userMobile', '==', user.mobile), limit(50));
+      const depositsQuery = isAdminScreen
+        ? query(collection(db, 'deposits'), limit(100))
+        : mobileVariants.length > 0
+        ? query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(30))
+        : query(collection(db, 'deposits'), where('userMobile', '==', user.mobile), limit(30));
       const unsubscribe = onSnapshot(
         depositsQuery,
         (snapshot) => {
@@ -1735,19 +1738,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.warn('Could not attach Firestore deposits listener:', err);
     }
-  }, [currentScreen, isLoggedIn, user.mobile]);
+  }, [isAdminScreen, isLoggedIn, user.mobile]);
 
-  // Real-time listener: sync support tickets (bounded)
+  // Real-time listener: sync support tickets (bounded, avoids re-subscribing on tab switches)
   useEffect(() => {
-    if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
+    if (!isAdminScreen && (!isLoggedIn || !user.mobile)) return;
     try {
       const mobileVariants = getMobileVariants(user.mobile);
-      const ticketsQuery =
-        currentScreen === 'admin'
-          ? query(collection(db, 'support_tickets'), limit(200))
-          : mobileVariants.length > 0
-          ? query(collection(db, 'support_tickets'), where('userMobile', 'in', mobileVariants), limit(50))
-          : query(collection(db, 'support_tickets'), where('userMobile', '==', user.mobile), limit(50));
+      const ticketsQuery = isAdminScreen
+        ? query(collection(db, 'support_tickets'), limit(80))
+        : mobileVariants.length > 0
+        ? query(collection(db, 'support_tickets'), where('userMobile', 'in', mobileVariants), limit(25))
+        : query(collection(db, 'support_tickets'), where('userMobile', '==', user.mobile), limit(25));
       const unsubscribe = onSnapshot(
         ticketsQuery,
         (snapshot) => {
@@ -1772,48 +1774,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.warn('Could not attach Firestore tickets listener:', err);
     }
-  }, [currentScreen, isLoggedIn, user.mobile]);
+  }, [isAdminScreen, isLoggedIn, user.mobile]);
 
-  // Real-time listener: sync promo codes from Firestore ONLY when logged in or in admin
+  // One-time bounded fetch for promo codes (cached per session instead of 24/7 listener)
   useEffect(() => {
-    if (!isLoggedIn && currentScreen !== 'admin') return;
-    try {
-      const promosCol = query(collection(db, 'promo_codes'), limit(50));
-      const unsubscribe = onSnapshot(
-        promosCol,
-        (snapshot) => {
-          const cloudList: PromoCode[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as PromoCode;
-            if (data && data.id && data.code) {
-              if (
-                data.id !== 'promo_welcome50' &&
-                data.id !== 'promo_telegram20' &&
-                data.id !== 'promo_bonus10' &&
-                data.code !== 'WELCOME50' &&
-                data.code !== 'TELEGRAM20' &&
-                data.code !== 'BONUS10'
-              ) {
-                cloudList.push(data);
-              }
+    if (!isLoggedIn && !isAdminScreen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snapshot = await getDocs(query(collection(db, 'promo_codes'), limit(30)));
+        if (cancelled) return;
+        const cloudList: PromoCode[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as PromoCode;
+          if (data && data.id && data.code) {
+            if (
+              data.id !== 'promo_welcome50' &&
+              data.id !== 'promo_telegram20' &&
+              data.id !== 'promo_bonus10' &&
+              data.code !== 'WELCOME50' &&
+              data.code !== 'TELEGRAM20' &&
+              data.code !== 'BONUS10'
+            ) {
+              cloudList.push(data);
             }
-          });
-          cloudList.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          setPromoCodes(cloudList);
-          try {
-            localStorage.setItem('zorotask_promo_codes', JSON.stringify(cloudList));
-          } catch {}
-        },
-        (error) => {
-          console.warn('Firestore promo codes listener error:', error);
-        }
-      );
-
-      return () => unsubscribe();
-    } catch (err) {
-      console.warn('Could not attach Firestore promo codes listener:', err);
-    }
-  }, [isLoggedIn, currentScreen === 'admin']);
+          }
+        });
+        cloudList.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setPromoCodes(cloudList);
+        try {
+          localStorage.setItem('zorotask_promo_codes', JSON.stringify(cloudList));
+        } catch {}
+      } catch (error) {
+        console.warn('Firestore promo codes fetch error:', error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn, isAdminScreen]);
 
   // Real-time listener: sync Master Admin Settings from Firestore (UPI ID, Password, limits, etc.)
   useEffect(() => {
@@ -1897,7 +1896,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             safeSetLocalStorage('taskvibe_admin_settings', JSON.stringify(mergedSettings), 'secondary');
             // Sync persisted payment gateway credentials from Firestore to backend server
             if (mergedSettings.drampayMerchantId && mergedSettings.drampaySecretKey) {
-              fetch('/api/drampay/config', {
+              fetch(getApiUrl('/api/drampay/config'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1910,7 +1909,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (mergedSettings.qopayUserToken || mergedSettings.qopayEnabled !== undefined) {
               const isQoPayOn =
                 mergedSettings.qopayEnabled === true || mergedSettings.paymentGatewayProvider === 'qopay';
-              fetch('/api/qopay/config', {
+              fetch(getApiUrl('/api/qopay/config'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1987,8 +1986,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Ensure master settings & locked VIP plans revision are initialized once per session in Firestore
+  // Ensure master settings & locked VIP plans revision are initialized once per session (only when Admin opens)
   useEffect(() => {
+    if (!isAdminScreen) return;
     try {
       if (sessionStorage.getItem('zorotask_settings_init_done') === '1') return;
       sessionStorage.setItem('zorotask_settings_init_done', '1');
@@ -2020,7 +2020,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!current.qopayUserToken || current.qopayUserToken.trim() === '') {
             updates.qopayUserToken = '1ff0e5b2dd0096245789f08a9df5cc1c';
           }
-          // One-time lock migration to exact Level 0..8 VIP plans; once locked, NEVER overwritten automatically again!
           if (current.plansLockedRevision !== PLANS_LOCK_REVISION) {
             updates.plans = cleanFirestoreData(initialPlans);
             updates.plansLockedRevision = PLANS_LOCK_REVISION;
@@ -2054,19 +2053,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
     ensureDefaultSettingsInFirestore();
-  }, []);
+  }, [isAdminScreen]);
 
-  // Real-time listener: sync Task Submissions (bounded)
+  // Real-time listener: sync Task Submissions (bounded, depends on isAdminScreen—never re-subscribes on tab clicks)
   useEffect(() => {
-    if (currentScreen !== 'admin' && (!isLoggedIn || !user.mobile)) return;
+    if (!isAdminScreen && (!isLoggedIn || !user.mobile)) return;
     try {
       const mobileVariants = getMobileVariants(user.mobile);
-      const subsQuery =
-        currentScreen === 'admin'
-          ? query(collection(db, 'task_submissions'), limit(200))
-          : mobileVariants.length > 0
-          ? query(collection(db, 'task_submissions'), where('userMobile', 'in', mobileVariants), limit(50))
-          : query(collection(db, 'task_submissions'), where('userMobile', '==', user.mobile), limit(50));
+      const subsQuery = isAdminScreen
+        ? query(collection(db, 'task_submissions'), limit(100))
+        : mobileVariants.length > 0
+        ? query(collection(db, 'task_submissions'), where('userMobile', 'in', mobileVariants), limit(30))
+        : query(collection(db, 'task_submissions'), where('userMobile', '==', user.mobile), limit(30));
       const unsubscribe = onSnapshot(
         subsQuery,
         (snapshot) => {
@@ -2088,88 +2086,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return () => unsubscribe();
     } catch {}
-  }, [currentScreen, isLoggedIn, user.mobile]);
+  }, [isAdminScreen, isLoggedIn, user.mobile]);
 
-  // Real-time listener: sync surveys ONLY when logged in or in admin (bounded)
+  // One-time bounded fetch for surveys (avoids 24/7 listener overhead per user)
   useEffect(() => {
-    if (!isLoggedIn && currentScreen !== 'admin') return;
-    try {
-      const surveysCol = query(collection(db, 'surveys'), limit(50));
-      const unsubscribe = onSnapshot(
-        surveysCol,
-        (snapshot) => {
-          const cloudSurveys: SurveyItem[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as SurveyItem;
-            if (data && data.id) {
-              cloudSurveys.push(data);
-            }
-          });
-          setSurveys(cloudSurveys);
-        },
-        (error) => {
-          console.warn('Firestore surveys onSnapshot warning:', error);
-        }
-      );
-      return () => unsubscribe();
-    } catch (err) {
-      console.warn('Could not attach Firestore surveys listener:', err);
-    }
-  }, [isLoggedIn, currentScreen === 'admin']);
+    if (!isLoggedIn && !isAdminScreen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snapshot = await getDocs(query(collection(db, 'surveys'), limit(30)));
+        if (cancelled) return;
+        const cloudSurveys: SurveyItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as SurveyItem;
+          if (data && data.id) {
+            cloudSurveys.push(data);
+          }
+        });
+        setSurveys(cloudSurveys);
+      } catch (error) {
+        console.warn('Firestore surveys fetch warning:', error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn, isAdminScreen]);
 
-  // Real-time listener: sync dynamic custom tasks ONLY when logged in or in admin (bounded)
+  // One-time bounded fetch for custom tasks (avoids 24/7 listener overhead per user)
   useEffect(() => {
-    if (!isLoggedIn && currentScreen !== 'admin') return;
-    try {
-      const tasksCol = query(collection(db, 'custom_tasks'), limit(50));
-      const unsubscribe = onSnapshot(
-        tasksCol,
-        (snapshot) => {
-          const list: CustomTaskItem[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as CustomTaskItem;
-            if (data && data.id) {
-              list.push(data);
-            }
-          });
-          setCustomTasks(list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
-        },
-        (error) => {
-          console.warn('Firestore custom_tasks onSnapshot warning:', error);
-        }
-      );
-      return () => unsubscribe();
-    } catch (err) {
-      console.warn('Could not attach Firestore custom_tasks listener:', err);
-    }
-  }, [isLoggedIn, currentScreen === 'admin']);
+    if (!isLoggedIn && !isAdminScreen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snapshot = await getDocs(query(collection(db, 'custom_tasks'), limit(30)));
+        if (cancelled) return;
+        const list: CustomTaskItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as CustomTaskItem;
+          if (data && data.id) {
+            list.push(data);
+          }
+        });
+        setCustomTasks(list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+      } catch (error) {
+        console.warn('Firestore custom_tasks fetch warning:', error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn, isAdminScreen]);
 
-  // Real-time listener: sync admin audit logs ONLY when Admin Panel is active (bounded)
+  // One-time bounded fetch for admin audit logs ONLY when Admin Panel opens
   useEffect(() => {
-    if (currentScreen !== 'admin') return;
-    try {
-      const logsCol = query(collection(db, 'admin_audit_logs'), limit(150));
-      const unsubscribe = onSnapshot(
-        logsCol,
-        (snapshot) => {
-          const list: AdminAuditLog[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as AdminAuditLog;
-            if (data && data.id) {
-              list.push(data);
-            }
-          });
-          setAuditLogs(list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)));
-        },
-        (error) => {
-          console.warn('Firestore admin_audit_logs onSnapshot warning:', error);
-        }
-      );
-      return () => unsubscribe();
-    } catch (err) {
-      console.warn('Could not attach Firestore admin_audit_logs listener:', err);
-    }
-  }, [currentScreen]);
+    if (!isAdminScreen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snapshot = await getDocs(query(collection(db, 'admin_audit_logs'), limit(80)));
+        if (cancelled) return;
+        const list: AdminAuditLog[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as AdminAuditLog;
+          if (data && data.id) {
+            list.push(data);
+          }
+        });
+        setAuditLogs(list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)));
+      } catch (error) {
+        console.warn('Firestore admin_audit_logs fetch warning:', error);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminScreen]);
 
   const hasInitialUserCloudSyncRef = useRef<boolean>(false);
   const skipNextFirestorePushRef = useRef<boolean>(false);
@@ -2880,6 +2872,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const completeSessionLogin = (account: RegisteredUserAccount, fromCloudSync = false) => {
       const accountTxs = Array.isArray(account.transactions) ? account.transactions : [];
+      const needsTrialTimestamps =
+        account.isNewTrialEligible === true && !account.trialStartedAt && !account.joinedTimestamp;
+      const nowTs = Date.now();
+      const todayKey = new Date().toDateString();
+      const accountTodayWatched =
+        account.lastVideoWatchDate === todayKey ? Number(account.todayVideosWatched || 0) : 0;
+
       const normalizedAccount: RegisteredUserAccount = {
         ...account,
         mobile: account.mobile || `+91 ${cleanMobile}`,
@@ -2887,6 +2886,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           account.referralCode && account.referralCode.trim()
             ? account.referralCode.trim()
             : `ZT${cleanMobile.slice(-6)}`,
+        ...(needsTrialTimestamps
+          ? { trialStartedAt: nowTs, joinedTimestamp: nowTs }
+          : {}),
+        todayVideosWatched: accountTodayWatched,
+        lastVideoWatchDate: account.lastVideoWatchDate || todayKey,
         transactions: accountTxs,
       };
       setUser(normalizedAccount);
@@ -2906,6 +2910,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         return next;
       });
+
+      try {
+        const rawGuard = localStorage.getItem('zorotask_daily_quota');
+        if (rawGuard) {
+          const parsedGuard = JSON.parse(rawGuard);
+          if (!parsedGuard?.mobile || parsedGuard.mobile !== cleanMobile || parsedGuard.date !== todayKey) {
+            localStorage.removeItem('zorotask_daily_quota');
+          }
+        }
+        localStorage.setItem('taskvibe_today_videos', String(accountTodayWatched));
+      } catch {}
 
       safeSetLocalStorage('taskvibe_auth', 'true', 'critical');
       safeSetLocalStorage('taskvibe_active_mobile', cleanMobile, 'critical');
@@ -3155,32 +3170,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    // Validate referral code if provided
+    // Validate referral code if provided (never falsely block valid invite codes/links)
     let matchedReferrer: RegisteredUserAccount | null = null;
     let matchedReferrerDocId = '';
     const cleanRefCode = extractReferralCode(refCode);
     if (cleanRefCode) {
+      if (!isValidReferralFormat(cleanRefCode)) {
+        showToast(`❌ Invalid invite code "${cleanRefCode}"! Please enter a valid invite code (at least 4 letters/digits) or leave it blank.`);
+        return false;
+      }
+
+      const refDigits = cleanRefCode.replace(/\D/g, '');
+      if (refDigits.length >= 10 && refDigits.slice(-10) === cleanMobile) {
+        showToast('❌ Self-referral is not permitted. You cannot refer your own number!');
+        return false;
+      }
+
       const resolvedRef = await findUserByReferralCode(cleanRefCode);
       if (resolvedRef && !resolvedRef.lookupError) {
         matchedReferrer = resolvedRef.user;
         matchedReferrerDocId = resolvedRef.docId;
       }
 
-      // Allow master referral codes, standard ZT/TV invite codes, OR valid-format invite codes when Firebase is offline/unreachable
-      const isMasterCode =
-        cleanRefCode === 'ZT982143' ||
-        cleanRefCode === 'ZOROTASK123' ||
-        cleanRefCode === 'TV982143' ||
-        cleanRefCode === 'TASKVIBE123';
-      const isStandardInvitePrefix = /^(ZT|TV)[A-Z0-9]{4,10}$/i.test(cleanRefCode);
-      const isOfflineValidFormat =
-        Boolean(resolvedRef?.lookupError) && isValidReferralFormat(cleanRefCode);
-      if (!matchedReferrer && !isMasterCode && !isStandardInvitePrefix && !isOfflineValidFormat) {
-        showToast(`❌ Invalid invite code "${cleanRefCode}"! Please enter a valid candidate invite code or leave it blank.`);
-        return false;
-      }
-
-      // 1. Anti-Fraud: Strictly block self-referral by same phone number
+      // Anti-Fraud: block self-referral by same phone number
       if (matchedReferrer && normalizeMobile(matchedReferrer.mobile) === cleanMobile) {
         showToast('❌ Self-referral is not permitted. You cannot refer your own number!');
         return false;
@@ -3206,7 +3218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Generate unique referral code for this new user (verified against memory & Firestore when online)
     let newReferralCode = `ZT${Math.floor(100000 + Math.random() * 900000)}`;
     const canCheckCloudCollision = isCloudConnected && (typeof navigator === 'undefined' || navigator.onLine !== false);
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       const existsInMem = registeredUsers.some(
         (u) => u.referralCode && u.referralCode.trim().toUpperCase() === newReferralCode
       );
@@ -3237,7 +3249,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? matchedReferrer.referralCode.trim().toUpperCase()
       : cleanRefCode === 'ZOROTASK123' || cleanRefCode === 'TV982143' || cleanRefCode === 'TASKVIBE123'
       ? 'ZT982143'
+      : /^\d{6}$/.test(cleanRefCode)
+      ? `ZT${cleanRefCode}`
       : cleanRefCode || '';
+
+    const regNow = Date.now();
+    const regTodayStr = new Date(regNow).toDateString();
 
     const newUser: RegisteredUserAccount = {
       name: name.trim(),
@@ -3251,15 +3268,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       referralEarnings: 0,
       teamTaskEarnings: 0,
       upiId: `${cleanMobile}@upi`,
-      joinedDate: new Date().toLocaleDateString('en-IN', {
+      joinedDate: new Date(regNow).toLocaleDateString('en-IN', {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
       }),
-      joinedTimestamp: Date.now(),
-      trialStartedAt: Date.now(),
+      joinedTimestamp: regNow,
+      trialStartedAt: regNow,
       isNewTrialEligible: true,
       freeTrialOverride: 'auto',
+      todayVideosWatched: 0,
+      lastVideoWatchDate: regTodayStr,
       password: pass.trim(),
       vipLevel: 0,
       vipTag: 'Free Starter',
@@ -3333,6 +3352,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem('taskvibe_txs', JSON.stringify(initialTxs));
       localStorage.setItem('taskvibe_last_registered_mobile', cleanMobile);
       localStorage.removeItem('taskvibe_pending_invite');
+      // Guarantee clean Day 1 2-video free trial quota for this newly registered account
+      localStorage.removeItem('zorotask_daily_quota');
+      localStorage.setItem('taskvibe_today_videos', '0');
+      localStorage.setItem('zorotask_last_midnight_reset', regTodayStr);
       window.history.replaceState({ zorotask_app: true, screen: 'home' }, '', '#home');
     } catch (e) {
       console.warn(e);
@@ -3386,16 +3409,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isValidReferralFormat = (rawCode: string): boolean => {
     const clean = extractReferralCode(rawCode);
     if (!clean) return false;
-    if (/^[A-Z0-9_-]{4,20}$/i.test(clean)) return true;
+    if (/^[A-Z0-9_-]{4,24}$/i.test(clean)) return true;
     const digits = clean.replace(/\D/g, '');
     if (digits.length === 6 || digits.length >= 10) return true;
     return false;
   };
 
-  // Real-time referral code validator helper (synchronous check against memory, defaults, and offline format)
+  // Real-time referral code validator helper (synchronous check against defaults, memory & derived codes)
   const validateReferralCode = (code: string): { isValid: boolean; referrerName?: string } => {
     const clean = extractReferralCode(code);
     if (!clean) return { isValid: false };
+    if (
+      clean === 'ZT982143' ||
+      clean === 'ZOROTASK123' ||
+      clean === 'TV982143' ||
+      clean === 'TASKVIBE123'
+    ) {
+      return { isValid: true, referrerName: 'ZoroTask Official' };
+    }
     const digits = clean.replace(/\D/g, '');
     const candidates = new Set<string>([clean]);
     if (digits.length === 6) {
@@ -3408,20 +3439,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       candidates.add(clean.slice(2));
     }
     const match = registeredUsers.find((u) => {
-      const uCode = (u.referralCode || '').trim().toUpperCase();
       const uMob = normalizeMobile(u.mobile);
-      return (uCode && candidates.has(uCode)) || (uMob && candidates.has(uMob));
+      const uCode = (u.referralCode || '').trim().toUpperCase();
+      const derivedZt = uMob.length >= 6 ? `ZT${uMob.slice(-6)}` : '';
+      const derivedTv = uMob.length >= 6 ? `TV${uMob.slice(-6)}` : '';
+      return (
+        (uCode && candidates.has(uCode)) ||
+        (derivedZt && candidates.has(derivedZt)) ||
+        (derivedTv && candidates.has(derivedTv)) ||
+        (uMob && candidates.has(uMob))
+      );
     });
     if (match) {
       return { isValid: true, referrerName: match.name || 'Member' };
-    }
-    if (
-      clean === 'ZT982143' ||
-      clean === 'ZOROTASK123' ||
-      clean === 'TV982143' ||
-      clean === 'TASKVIBE123'
-    ) {
-      return { isValid: true, referrerName: 'ZoroTask Official' };
     }
     const isOfflineNow = !isCloudConnected || (typeof navigator !== 'undefined' && navigator.onLine === false);
     if (isOfflineNow && isValidReferralFormat(clean)) {
@@ -3430,7 +3460,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { isValid: false };
   };
 
-  // Helper to resolve an upline user authoritatively from Firestore (with memory & offline fallback)
+  // Helper to resolve an upline user authoritatively from Firestore (with memory & cache-first lookup to save quota)
   const referralLookupCacheRef = useRef<Map<string, { res: { user: RegisteredUserAccount; docId: string; lookupError?: boolean } | null; ts: number }>>(new Map());
 
   const findUserByReferralCode = async (
@@ -3438,13 +3468,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{ user: RegisteredUserAccount; docId: string; lookupError?: boolean } | null> => {
     const rawClean = extractReferralCode(code);
     if (!rawClean || rawClean.length < 4) return null;
-    const clean =
-      rawClean === 'ZOROTASK123' || rawClean === 'TV982143' || rawClean === 'TASKVIBE123'
-        ? 'ZT982143'
-        : rawClean;
+    const isMasterAlias =
+      rawClean === 'ZT982143' ||
+      rawClean === 'ZOROTASK123' ||
+      rawClean === 'TV982143' ||
+      rawClean === 'TASKVIBE123';
+    if (isMasterAlias) {
+      return {
+        user: { ...emptyUser, referralCode: 'ZT982143', name: 'ZoroTask Official' } as RegisteredUserAccount,
+        docId: '',
+      };
+    }
 
+    const clean = rawClean;
     const cached = referralLookupCacheRef.current.get(clean);
-    if (cached && Date.now() - cached.ts < 120000) {
+    if (cached && cached.res && Date.now() - cached.ts < 120000) {
       return cached.res;
     }
 
@@ -3455,16 +3493,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clean.toLowerCase(),
         ...(digits.length === 6 ? [`ZT${digits}`, `zt${digits}`, `TV${digits}`, digits] : []),
         ...(clean.startsWith('ZT') || clean.startsWith('TV')
-          ? [clean.slice(2), `ZT${clean.slice(2)}`, `zt${clean.slice(2)}`]
+          ? [clean.slice(2), `ZT${clean.slice(2)}`, `zt${clean.slice(2)}`, `TV${clean.slice(2)}`]
           : []),
       ])
     ).filter(Boolean).slice(0, 10);
 
-    // 0. Check local memory first
+    // 0. Check local memory first (including derived ZT/TV codes for legacy profiles without referralCode field)
     const inMem = registeredUsers.find((u) => {
-      const uCode = (u.referralCode || '').trim().toUpperCase();
       const uMob = normalizeMobile(u.mobile);
-      return (uCode && candidateCodes.includes(uCode)) || (digits.length >= 10 && uMob === digits.slice(-10));
+      const uCode = (u.referralCode || '').trim().toUpperCase();
+      const derivedZt = uMob.length >= 6 ? `ZT${uMob.slice(-6)}` : '';
+      const derivedTv = uMob.length >= 6 ? `TV${uMob.slice(-6)}` : '';
+      return (
+        (uCode && candidateCodes.includes(uCode)) ||
+        (derivedZt && candidateCodes.includes(derivedZt)) ||
+        (derivedTv && candidateCodes.includes(derivedTv)) ||
+        (digits.length >= 10 && uMob === digits.slice(-10))
+      );
     });
     if (inMem) {
       const res = { user: inMem, docId: normalizeMobile(inMem.mobile) };
@@ -3488,11 +3533,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('firestore-timeout')), ms)),
       ]);
 
-    // 1. Direct lookup if user entered inviter's 10-digit mobile number
+    // 1. Direct lookup if user entered inviter's 10-digit mobile number (cache-aware getDoc/getDocs)
     if (digits.length >= 10) {
       try {
         const mob10 = digits.slice(-10);
-        const directSnap = await withTimeout(getDocFromServer(doc(db, 'users', mob10)));
+        const directSnap = await withTimeout(getDoc(doc(db, 'users', mob10)));
         if (directSnap.exists()) {
           const cloudData = directSnap.data() as RegisteredUserAccount;
           const res = { user: cloudData, docId: mob10 };
@@ -3502,7 +3547,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mVariants = getMobileVariants(mob10);
         if (mVariants.length > 0) {
           const mSnap = await withTimeout(
-            getDocsFromServer(query(collection(db, 'users'), where('mobile', 'in', mVariants), limit(1)))
+            getDocs(query(collection(db, 'users'), where('mobile', 'in', mVariants), limit(1)))
           );
           if (!mSnap.empty) {
             const d = mSnap.docs[0];
@@ -3518,11 +3563,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // 2. Indexed Firestore server query (never trust empty local cache as invalid)
+    // 2. Indexed Firestore query (cache-aware to minimize quota consumption)
     try {
       if (candidateCodes.length > 0) {
         const qSnap = await withTimeout(
-          getDocsFromServer(query(collection(db, 'users'), where('referralCode', 'in', candidateCodes), limit(1)))
+          getDocs(query(collection(db, 'users'), where('referralCode', 'in', candidateCodes), limit(1)))
         );
         if (!qSnap.empty) {
           const docSnap = qSnap.docs[0];
@@ -3532,9 +3577,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           referralLookupCacheRef.current.set(clean, { res, ts: Date.now() });
           return res;
         }
-        if (qSnap.metadata.fromCache) {
-          hadCloudError = true;
-        }
       }
     } catch (e) {
       hadCloudError = true;
@@ -3542,34 +3584,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (hadCloudError) {
-      // Do NOT cache failed/offline lookup as invalid
       return { user: { ...emptyUser, referralCode: clean, name: 'Invite Code' } as RegisteredUserAccount, docId: '', lookupError: true };
     }
 
-    referralLookupCacheRef.current.set(clean, { res: null, ts: Date.now() });
     return null;
   };
 
-  // Asynchronous referral validator: Checks Firestore cloud database if not yet cached locally, with offline format fallback
+  // Asynchronous referral validator: resolves referrer name from memory/Firestore, and accepts valid invite formats without false errors
   const validateReferralCodeAsync = async (
     code: string
   ): Promise<{ isValid: boolean; referrerName?: string }> => {
     const syncCheck = validateReferralCode(code);
     if (syncCheck.isValid) return syncCheck;
     const clean = extractReferralCode(code);
-    if (!clean) return { isValid: false };
+    if (!clean || !isValidReferralFormat(clean)) return { isValid: false };
     try {
       const found = await findUserByReferralCode(clean);
-      if (found) {
-        if (found.lookupError) {
-          return isValidReferralFormat(clean)
-            ? { isValid: true, referrerName: 'Invite Code' }
-            : { isValid: false };
-        }
+      if (found && !found.lookupError) {
         const cloudUser = found.user;
         setRegisteredUsers((prev) => {
           const cleanMob = normalizeMobile(cloudUser.mobile) || found.docId;
-          if (!prev.some((u) => normalizeMobile(u.mobile) === cleanMob)) {
+          if (cleanMob && !prev.some((u) => normalizeMobile(u.mobile) === cleanMob)) {
             const next = [...prev, cloudUser];
             try {
               localStorage.setItem('taskvibe_registered_users', JSON.stringify(next));
@@ -3582,14 +3617,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } catch (err) {
       console.warn('validateReferralCodeAsync Firestore error:', err);
-      if (isValidReferralFormat(clean)) {
-        return { isValid: true, referrerName: 'Invite Code' };
-      }
     }
-    if (/^(ZT|TV)[A-Z0-9]{4,10}$/i.test(clean)) {
-      return { isValid: true, referrerName: 'Invite Code' };
-    }
-    return { isValid: false };
+    // Never falsely show "Invalid Code" for a properly formatted invite code (legacy accounts, 6-digit codes, mobile numbers, custom codes)
+    return { isValid: true, referrerName: 'Invite Code' };
   };
 
   // Manual one-tap sync for referral wallet and team counts from Firestore
@@ -5005,9 +5035,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (user.freeTrialOverride === 'enabled') {
       return { isFreeTrialActive: true, freeTrialHoursLeft: 48 };
     }
+    if (user.isNewTrialEligible === false) {
+      return { isFreeTrialActive: false, freeTrialHoursLeft: 0 };
+    }
 
-    const trialStart = user.trialStartedAt || user.joinedTimestamp;
-    if (!trialStart || !user.isNewTrialEligible) {
+    const trialStart =
+      user.trialStartedAt ||
+      user.joinedTimestamp ||
+      (user.isNewTrialEligible === true ? Date.now() : 0);
+    if (!trialStart) {
       return { isFreeTrialActive: false, freeTrialHoursLeft: 0 };
     }
 
@@ -5030,11 +5066,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user.trialStartedAt, user.joinedTimestamp, user.isNewTrialEligible, user.freeTrialOverride, user.mobile, isLoggedIn]);
 
   // Multi-Plan System:
-  // If user is within their 2-day free trial (or Admin enabled it), they get 2 Free Videos from Level 0!
+  // If user is within their 2-day free trial (or Admin enabled it), they get 2 Free Videos per day from Level 0!
   // Plus, any VIP levels they purchased or Admin assigned (Level 1, Level 2, etc.) are active simultaneously!
   const activeUserPlans: PlanItem[] = React.useMemo(() => {
     const safePlans = Array.isArray(plans) && plans.length > 0 ? plans : initialPlans;
-    const hasExplicitList = Array.isArray(user.purchasedPlanIds);
     const purchasedIds = user.purchasedPlanIds || [];
     const validPurchased = safePlans.filter(
       (p) => p && typeof p.level === 'number' && p.level > 0 && purchasedIds.includes(p.id)
@@ -5110,9 +5145,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const maxDailyVideos = userDailyVideoMissions.length;
   const totalDailyIncome = userDailyVideoMissions.reduce((acc, m) => acc + m.reward, 0);
 
-  const todayDateStr = new Date().toDateString();
+  const [todayDateStr, setTodayDateStr] = useState<string>(() => new Date().toDateString());
 
-  // Automatic Midnight Daily Task Reset for All Users
+  // Reactive midnight roll-over check so Day 2 free trial videos unlock automatically without restart
+  useEffect(() => {
+    const checkDateChange = () => {
+      const current = new Date().toDateString();
+      setTodayDateStr((prev) => (prev === current ? prev : current));
+    };
+    const timer = setInterval(checkDateChange, 60000);
+    window.addEventListener('focus', checkDateChange);
+    document.addEventListener('visibilitychange', checkDateChange);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', checkDateChange);
+      document.removeEventListener('visibilitychange', checkDateChange);
+    };
+  }, []);
+
+  // Automatic Midnight Daily Task Reset for All Users (Day 1 -> Day 2 resets cleanly)
   useEffect(() => {
     try {
       const lastResetDate = localStorage.getItem('zorotask_last_midnight_reset');
@@ -5123,6 +5174,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastVideoWatchDate: todayDateStr,
         }));
         localStorage.setItem('taskvibe_today_videos', '0');
+        localStorage.removeItem('zorotask_daily_quota');
         localStorage.setItem('zorotask_last_midnight_reset', todayDateStr);
       } else if (!lastResetDate) {
         localStorage.setItem('zorotask_last_midnight_reset', todayDateStr);
@@ -5156,9 +5208,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const perVideoReward = currentMissionDef?.reward || activeUserPlan?.perMission || 20;
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const lastManualRefreshAtRef = useRef<number>(0);
 
-  // Cloud Pull/Slide Down Refresh
+  // Cloud Pull/Slide Down Refresh (with 10s cooldown & bounded queries to preserve Firestore free quota)
   const refreshAppData = async () => {
+    const now = Date.now();
+    if (now - lastManualRefreshAtRef.current < 10000) {
+      showToast('✓ App is already up to date!');
+      return;
+    }
+    lastManualRefreshAtRef.current = now;
     setIsRefreshing(true);
     try {
       const cleanMobile = user.mobile ? normalizeMobile(user.mobile) : '';
@@ -5182,10 +5241,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // Fetch admin settings strictly from Firestore server (keep promo toggles off when offline)
+      // Fetch admin settings cache-first (keeps promo toggles off when offline)
       try {
-        const settingsSnap = await getDocFromServer(doc(db, 'settings', 'admin'));
-        setIsCloudConnected(true);
+        const settingsSnap = await getDoc(doc(db, 'settings', 'admin'));
+        if (!settingsSnap.metadata.fromCache && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          setIsCloudConnected(true);
+        }
         if (settingsSnap.exists()) {
           const cloudSettings = settingsSnap.data() as AdminSettings;
           const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];
@@ -5228,10 +5289,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       }
 
+      // Refresh bounded catalog collections (surveys, custom_tasks, promo_codes)
+      try {
+        const [survSnap, ctSnap, pcSnap] = await Promise.all([
+          getDocs(query(collection(db, 'surveys'), limit(30))),
+          getDocs(query(collection(db, 'custom_tasks'), limit(30))),
+          getDocs(query(collection(db, 'promo_codes'), limit(30))),
+        ]);
+        const sList: SurveyItem[] = [];
+        survSnap.forEach((d) => { const data = d.data() as SurveyItem; if (data?.id) sList.push(data); });
+        if (sList.length > 0) setSurveys(sList);
+
+        const cList: CustomTaskItem[] = [];
+        ctSnap.forEach((d) => { const data = d.data() as CustomTaskItem; if (data?.id) cList.push(data); });
+        setCustomTasks(cList.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+
+        const pList: PromoCode[] = [];
+        pcSnap.forEach((d) => { const data = d.data() as PromoCode; if (data?.id && data?.code) pList.push(data); });
+        setPromoCodes(
+          pList.sort(
+            (a, b) =>
+              new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          )
+        );
+      } catch {}
+
       // Fetch registered users ONLY when Admin Panel is active (bounded)
       if (currentScreen === 'admin') {
         try {
-          const usersSnap = await getDocs(query(collection(db, 'users'), limit(300)));
+          const usersSnap = await getDocs(query(collection(db, 'users'), limit(150)));
           if (!usersSnap.empty) {
             const fetchedUsers = usersSnap.docs.map((d) => d.data() as RegisteredUserAccount);
             setRegisteredUsers(fetchedUsers);
@@ -5251,9 +5337,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mobileVariants = getMobileVariants(user.mobile);
         const depSnap =
           currentScreen === 'admin'
-            ? await getDocs(query(collection(db, 'deposits'), limit(200)))
+            ? await getDocs(query(collection(db, 'deposits'), limit(100)))
             : mobileVariants.length > 0
-            ? await getDocs(query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(50)))
+            ? await getDocs(query(collection(db, 'deposits'), where('userMobile', 'in', mobileVariants), limit(30)))
             : null;
         if (depSnap && !depSnap.empty) {
           const fetchedDeps = depSnap.docs
@@ -6237,7 +6323,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const adminResetAllUsersBalanceAndTransactions = async (): Promise<boolean> => {
     try {
-      const snap = await getDocs(collection(db, 'users'));
+      const snap = await getDocs(query(collection(db, 'users'), limit(250)));
       for (const d of snap.docs) {
         await setDoc(
           doc(db, 'users', d.id),
@@ -7441,8 +7527,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let delDepCount = 0;
       let delSubCount = 0;
 
-      // Clean test deposits
-      const depSnap = await getDocs(collection(db, 'deposits'));
+      // Clean test deposits (bounded)
+      const depSnap = await getDocs(query(collection(db, 'deposits'), limit(250)));
       for (const d of depSnap.docs) {
         const data = d.data() as PaymentDeposit;
         const utr = (data.utrNumber || '').toUpperCase();
@@ -7453,8 +7539,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // Clean test task submissions
-      const subSnap = await getDocs(collection(db, 'task_submissions'));
+      // Clean test task submissions (bounded)
+      const subSnap = await getDocs(query(collection(db, 'task_submissions'), limit(250)));
       for (const s of subSnap.docs) {
         const data = s.data() as TaskSubmission;
         const uId = (data.userId || '').toUpperCase();
@@ -8044,23 +8130,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const depositId = `DEP_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
       const activeUser = userRef.current?.mobile ? userRef.current : user;
 
-      // Construct the absolute public return callback URL for QO Pay cashier
-      // When the user completes payment on QO Pay, the cashier redirects back to this callback URL.
-      const winOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-      const isValidPublicOrigin =
-        Boolean(winOrigin) &&
-        /^https?:\/\//i.test(winOrigin) &&
-        !winOrigin.includes('localhost') &&
-        !winOrigin.includes('127.0.0.1') &&
-        !winOrigin.includes('capacitor:');
-      const envBaseUrl =
-        typeof import.meta !== 'undefined'
-          ? (import.meta.env?.VITE_APP_URL || import.meta.env?.APP_URL || '')
-          : '';
-      const publicBaseUrl = isValidPublicOrigin ? winOrigin : envBaseUrl;
-      const returnCallbackUrl = publicBaseUrl
-        ? `${publicBaseUrl.replace(/\/+$/, '')}/api/qopay/callback/${encodeURIComponent(orderId)}`
-        : undefined;
+      // Construct the absolute public return callback URL for QO Pay cashier (safe inside Android APK too)
+      const publicBaseUrl = getPublicAppUrl();
+      const returnCallbackUrl = `${publicBaseUrl}/api/qopay/callback/${encodeURIComponent(orderId)}`;
 
       // Single authoritative create-order call via backend proxy first (avoids duplicate order spam that drops success rate).
       // Fall back to direct client call whenever backend proxy is unreachable, returns HTML/404, or fails transiently.
@@ -8130,7 +8202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const directRedirectUrl =
               returnCallbackUrl ||
-              (winOrigin ? `${winOrigin.replace(/\/+$/, '')}/?qopay_order=${encodeURIComponent(orderId)}&returned=true` : undefined);
+              `${publicBaseUrl}/?qopay_order=${encodeURIComponent(orderId)}&returned=true`;
             const directRes = await callDirectQoPayCreateOrder({
               userToken: activeUserToken,
               amount,

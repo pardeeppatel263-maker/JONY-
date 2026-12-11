@@ -138,10 +138,47 @@ export interface DramPayBalanceDetailResponse {
   };
 }
 
+export const DEFAULT_PUBLIC_APP_URL =
+  'https://ais-pre-23loc6v4ky7eknlt3yqqot-300326017780.asia-east1.run.app';
+
+function isLocalOrNativeOrigin(origin?: string | null): boolean {
+  if (!origin) return true;
+  const lower = origin.toLowerCase();
+  return (
+    lower.includes('capacitor:') ||
+    lower.includes('ionic:') ||
+    lower.includes('file:') ||
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('0.0.0.0')
+  );
+}
+
+export function getPublicAppUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_APP_URL || import.meta.env?.APP_URL || '').trim().replace(/\/+$/, '')
+      : '';
+  if (envUrl && !isLocalOrNativeOrigin(envUrl)) {
+    return envUrl;
+  }
+  if (typeof window !== 'undefined' && window.location?.origin && !isLocalOrNativeOrigin(window.location.origin)) {
+    const origin = window.location.origin.replace(/\/+$/, '');
+    // Convert private AI Studio dev preview URL to public shared URL when generating invite links
+    if (origin.includes('://ais-dev-')) {
+      return origin.replace('://ais-dev-', '://ais-pre-');
+    }
+    return origin;
+  }
+  return DEFAULT_PUBLIC_APP_URL;
+}
+
 export const BACKEND_FALLBACK_URL =
   (typeof import.meta !== 'undefined' && (import.meta.env?.VITE_APP_URL || import.meta.env?.APP_URL)) ||
-  (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('capacitor:') && !window.location.origin.includes('localhost') ? window.location.origin : '') ||
-  'https://ais-pre-w7ww3rkwg7vuoezqjbka24-757268806718.asia-northeast1.run.app';
+  (typeof window !== 'undefined' && window.location.origin && !isLocalOrNativeOrigin(window.location.origin)
+    ? window.location.origin
+    : '') ||
+  DEFAULT_PUBLIC_APP_URL;
 
 export function getApiUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;

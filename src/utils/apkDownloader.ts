@@ -1,3 +1,5 @@
+import { getPublicAppUrl } from './drampay';
+
 /**
  * High-speed utility to trigger direct instant download of the ZoroTask Official Android APK (.apk).
  * Uses cache-busting timestamp so the user's browser/device always downloads the newest version.
@@ -12,10 +14,10 @@ export function downloadApkToDevice(
       rawUrl = '/ZoroTask-Official.apk';
     }
 
-    // Ensure full absolute path if relative
+    // Ensure full absolute public path if relative (works inside Capacitor APK too)
     let absoluteUrl = rawUrl;
-    if (typeof window !== 'undefined' && rawUrl.startsWith('/')) {
-      absoluteUrl = `${window.location.origin}${rawUrl}`;
+    if (rawUrl.startsWith('/')) {
+      absoluteUrl = `${getPublicAppUrl()}${rawUrl}`;
     }
 
     const separator = absoluteUrl.includes('?') ? '&' : '?';

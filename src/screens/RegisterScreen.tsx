@@ -585,7 +585,16 @@ export const RegisterScreen: React.FC = () => {
               value={referralCode}
               onChange={(e) => {
                 setAsyncRefStatus(null);
-                setReferralCode(e.target.value.toUpperCase().replace(/\s/g, ''));
+                let val = e.target.value.trim();
+                const linkMatch = val.match(/[?&](?:invite|ref)=([^&#\s]+)/i);
+                if (linkMatch && linkMatch[1]) {
+                  try {
+                    val = decodeURIComponent(linkMatch[1]);
+                  } catch {
+                    val = linkMatch[1];
+                  }
+                }
+                setReferralCode(val.toUpperCase().replace(/\s/g, ''));
               }}
               placeholder="Enter unique invite code (e.g. ZT982143 or mobile)"
               className="w-full py-2.5 px-3 text-sm font-bold text-amber-900 outline-none placeholder:text-slate-400 tracking-wider"

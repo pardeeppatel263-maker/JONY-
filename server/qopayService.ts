@@ -187,13 +187,13 @@ export async function findQoPayDeposit(orderId?: string, depositId?: string): Pr
       }
     }
     if (orderId) {
-      const q1 = query(collection(db, 'deposits'), where('qopayOrderId', '==', orderId));
+      const q1 = query(collection(db, 'deposits'), where('qopayOrderId', '==', orderId), limit(1));
       const snap1 = await getDocs(q1);
       if (!snap1.empty) {
         const d = snap1.docs[0];
         return { id: d.id, ...d.data() };
       }
-      const q2 = query(collection(db, 'deposits'), where('gatewayOrderId', '==', orderId));
+      const q2 = query(collection(db, 'deposits'), where('gatewayOrderId', '==', orderId), limit(1));
       const snap2 = await getDocs(q2);
       if (!snap2.empty) {
         const d = snap2.docs[0];

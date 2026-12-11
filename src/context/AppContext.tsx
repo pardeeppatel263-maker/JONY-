@@ -21,6 +21,7 @@ import {
   documentId,
   runTransaction,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ScreenType,
   BottomTabType,
@@ -1156,7 +1157,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     plansLockedRevision: PLANS_LOCK_REVISION,
   };
 
-  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const consecutiveCloudFailuresRef = useRef<number>(0);
+
+  const decodeFirestoreRestValue = (val: any): any => {
+    if (!val || typeof val !== 'object') return null;
+    if ('nullValue' in val) return null;
+    if ('booleanValue' in val) return Boolean(val.booleanValue);
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('stringValue' in val) return String(val.stringValue);
+    if ('timestampValue' in val) return String(val.timestampValue);
+    if ('arrayValue' in val) {
+      return Array.isArray(val.arrayValue?.values)
+        ? val.arrayValue.values.map(decodeFirestoreRestValue)
+        : [];
+    }
+    if ('mapValue' in val) {
+      const out: Record<string, any> = {};
+      const fields = val.mapValue?.fields || {};
+      for (const k of Object.keys(fields)) {
+        out[k] = decodeFirestoreRestValue(fields[k]);
+      }
+      return out;
+    }
+    return null;
+  };
+
+  const fetchSettingsAdminViaRest = async (): Promise<AdminSettings | null> => {
+    try {
+      const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/settings/admin?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`;
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
+        if (!res.ok) return null;
+        const json = await res.json();
+        if (!json?.fields) return null;
+        return decodeFirestoreRestValue({ mapValue: { fields: json.fields } }) as AdminSettings;
+      } finally {
+        clearTimeout(tid);
+      }
+    } catch {
+      return null;
+    }
+  };
 
   const [adminSettings, setAdminSettings] = useState<AdminSettings>(() => {
     try {
@@ -1460,7 +1512,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const normCode = (targetUser.referralCode || '').trim().toUpperCase();
     const fetchKey = `${selfMob}:${normCode}`;
     const now = Date.now();
-    if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < 10000) {
+    const cooldownMs = force ? 25000 : 120000;
+    if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < cooldownMs) {
       return [];
     }
     lastTeamFetchKeyRef.current = fetchKey;
@@ -1477,7 +1530,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const chunk = idList.slice(i, i + 10);
         try {
           const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(100));
-          const snap = await getDocsFromServer(q).catch(() => getDocs(q));
+          const snap = force
+            ? await getDocsFromServer(q).catch(() => getDocs(q))
+            : await getDocs(q);
           snap.forEach((d) => {
             const data = d.data() as RegisteredUserAccount;
             const mob = normalizeMobile(data?.mobile || d.id);
@@ -1531,12 +1586,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Load user's downline team on login/session boot AND refresh live whenever Referral/Team screen opens
+  const isTeamViewScreen = currentScreen === 'referral_earn' || isTeamModalOpen;
+
+  // Load user's downline team once on login/boot AND refresh when Referral/Team view opens (avoids re-fetching on unrelated tab switches)
   useEffect(() => {
     if (!isLoggedIn || !user?.mobile) return;
-    const isTeamView = currentScreen === 'referral_earn' || isTeamModalOpen;
-    fetchDownlineTeamFromFirestore(user, isTeamView);
-  }, [currentScreen, isTeamModalOpen, isLoggedIn, user?.mobile, user?.referralCode, isCloudConnected]);
+    fetchDownlineTeamFromFirestore(user, isTeamViewScreen);
+  }, [isTeamViewScreen, isLoggedIn, user?.mobile, user?.referralCode]);
 
   const isAdminScreen = currentScreen === 'admin';
 
@@ -1903,30 +1959,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       const settingsDocRef = doc(db, 'settings', 'admin');
+      const markCloudLive = () => {
+        consecutiveCloudFailuresRef.current = 0;
+        if (isMounted) setIsCloudConnected(true);
+      };
+      const markCloudFailure = (immediate = false) => {
+        consecutiveCloudFailuresRef.current += 1;
+        if (immediate || consecutiveCloudFailuresRef.current >= 2) {
+          if (isMounted) {
+            setIsCloudConnected(false);
+            setAdminSettings((prev) => ({
+              ...prev,
+              spinEnabled: false,
+              megaBonusEnabled: false,
+              flashBannerEnabled: false,
+            }));
+          }
+        }
+      };
+
       const verifyServerSettings = async () => {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          if (isMounted) setIsCloudConnected(false);
+          markCloudFailure(true);
           return;
         }
         const now = Date.now();
         if (now - lastVerifyAttemptAt < 15000) return;
         lastVerifyAttemptAt = now;
         try {
-          const snap = await getDocFromServer(settingsDocRef);
+          const snap = await Promise.race([
+            getDocFromServer(settingsDocRef),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('settings-timeout')), 5000)),
+          ]);
           if (!isMounted) return;
-          setIsCloudConnected(true);
+          markCloudLive();
           if (snap.exists()) {
             applyServerSettings(snap.data() as AdminSettings);
+            return;
           }
         } catch {
+          // Fallback to direct Firestore REST API so WebChannel/proxy hiccups never falsely mark cloud offline
+          const restSettings = await fetchSettingsAdminViaRest();
           if (!isMounted) return;
-          setIsCloudConnected(false);
-          setAdminSettings((prev) => ({
-            ...prev,
-            spinEnabled: false,
-            megaBonusEnabled: false,
-            flashBannerEnabled: false,
-          }));
+          if (restSettings) {
+            markCloudLive();
+            applyServerSettings(restSettings);
+            return;
+          }
+          markCloudFailure(false);
         }
       };
 
@@ -1937,9 +2017,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const isFromOfflineCache = docSnap.metadata.fromCache && !docSnap.metadata.hasPendingWrites;
           if (isBrowserOffline || isFromOfflineCache) {
             if (isBrowserOffline) {
-              setIsCloudConnected(false);
+              markCloudFailure(true);
             } else {
-              // WebChannel may still be warming up or blocked; verify once via REST getDocFromServer
+              // WebChannel may still be warming up or resetting; verify smoothly via REST/server without flickering offline
               void verifyServerSettings();
             }
             // Allow cached VIP plans to stay updated offline without enabling promo flags
@@ -1956,41 +2036,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return;
           }
-          setIsCloudConnected(true);
+          markCloudLive();
           if (docSnap.exists()) {
             applyServerSettings(docSnap.data() as AdminSettings);
           }
         },
         (error) => {
           console.warn('Firestore settings onSnapshot warning:', error);
-          setIsCloudConnected(false);
-          setAdminSettings((prev) => ({
-            ...prev,
-            spinEnabled: false,
-            megaBonusEnabled: false,
-            flashBannerEnabled: false,
-          }));
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            markCloudFailure(true);
+          } else {
+            lastVerifyAttemptAt = 0;
+            void verifyServerSettings();
+          }
         }
       );
 
-      // Fallback probe if stream stays quiet or cached for >2.5s while online
+      // Single startup probe if stream hasn't delivered live server settings within 4s
       const fallbackProbeTimer = setTimeout(() => {
         if (isMounted && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
           void verifyServerSettings();
         }
-      }, 2500);
+      }, 4000);
 
       const handleOffline = () => {
-        setIsCloudConnected(false);
-        setAdminSettings((prev) => ({
-          ...prev,
-          spinEnabled: false,
-          megaBonusEnabled: false,
-          flashBannerEnabled: false,
-        }));
+        markCloudFailure(true);
       };
       const handleOnline = async () => {
         lastVerifyAttemptAt = 0;
+        consecutiveCloudFailuresRef.current = 0;
         await verifyServerSettings();
       };
       window.addEventListener('offline', handleOffline);
@@ -2005,13 +2079,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     } catch (err) {
       console.warn('Could not attach Firestore settings listener:', err);
-      setIsCloudConnected(false);
-      setAdminSettings((prev) => ({
-        ...prev,
-        spinEnabled: false,
-        megaBonusEnabled: false,
-        flashBannerEnabled: false,
-      }));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsCloudConnected(false);
+        setAdminSettings((prev) => ({
+          ...prev,
+          spinEnabled: false,
+          megaBonusEnabled: false,
+          flashBannerEnabled: false,
+        }));
+      }
     }
   }, []);
 
@@ -5273,12 +5349,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // Fetch admin settings from server on manual refresh (1 single doc read, 10s cooldown)
+      // Fetch admin settings from server on manual refresh (REST fallback keeps status live without flickering)
       try {
-        const settingsSnap = await getDocFromServer(doc(db, 'settings', 'admin'));
-        setIsCloudConnected(true);
-        if (settingsSnap.exists()) {
-          const cloudSettings = settingsSnap.data() as AdminSettings;
+        let cloudSettings: AdminSettings | null = null;
+        try {
+          const settingsSnap = await Promise.race([
+            getDocFromServer(doc(db, 'settings', 'admin')),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('refresh-timeout')), 5000)),
+          ]);
+          if (settingsSnap.exists()) {
+            cloudSettings = settingsSnap.data() as AdminSettings;
+          }
+        } catch {
+          cloudSettings = await fetchSettingsAdminViaRest();
+        }
+        if (cloudSettings) {
+          consecutiveCloudFailuresRef.current = 0;
+          setIsCloudConnected(true);
           const legacyPasswords = ['TaskVibe@Admin2026', 'admin', 'admin123', '1234', '123456', 'admin@123'];
           const activePassword = (!cloudSettings.adminPassword || legacyPasswords.includes(cloudSettings.adminPassword))
             ? 'Gagan@123'
@@ -5307,16 +5394,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             safeSetLocalStorage('taskvibe_plans', JSON.stringify(cleanPlans), 'secondary');
             safeSetLocalStorage('zorotask_plans_lock_rev', PLANS_LOCK_REVISION, 'secondary');
           }
+        } else {
+          consecutiveCloudFailuresRef.current += 1;
+          if (consecutiveCloudFailuresRef.current >= 2 || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            setIsCloudConnected(false);
+            setAdminSettings((prev) => ({
+              ...prev,
+              spinEnabled: false,
+              megaBonusEnabled: false,
+              flashBannerEnabled: false,
+            }));
+          }
         }
       } catch (e) {
         console.warn(e);
-        setIsCloudConnected(false);
-        setAdminSettings((prev) => ({
-          ...prev,
-          spinEnabled: false,
-          megaBonusEnabled: false,
-          flashBannerEnabled: false,
-        }));
       }
 
       // Refresh bounded catalog collections (surveys, custom_tasks, promo_codes)

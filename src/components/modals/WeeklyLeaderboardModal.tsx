@@ -1,24 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Trophy,
   Crown,
-  Medal,
   Users,
   TrendingUp,
   Clock,
-  Star,
   ArrowRight,
-  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { LeaderboardUser } from '../../types';
+import { defaultLeaderboardEarners, defaultLeaderboardReferrers } from '../../data/initialData';
+import { buildTeamHierarchy, normalizeMobile10 } from '../../utils/referralUtils';
+
+const maskMobile = (raw?: string): string => {
+  const digits = normalizeMobile10(raw);
+  if (digits.length === 10) {
+    return `+91 ${digits.slice(0, 2)}*** ${digits.slice(-4)}`;
+  }
+  return raw || '+91 98*** 0000';
+};
 
 export const WeeklyLeaderboardModal: React.FC<{
   isOpen: boolean;
   onClose: () => void;
 }> = ({ isOpen, onClose }) => {
-  const { user, registeredUsers, navigate } = useApp();
+  const { user, registeredUsers, adminSettings, navigate } = useApp();
   const [tab, setTab] = useState<'earners' | 'referrers'>('earners');
 
   // Calculate countdown to upcoming Sunday 23:59:59 IST
@@ -32,8 +39,7 @@ export const WeeklyLeaderboardModal: React.FC<{
   useEffect(() => {
     const updateCountdown = () => {
       const now = new Date();
-      // Target next Sunday
-      const dayOfWeek = now.getDay(); // 0 is Sunday
+      const dayOfWeek = now.getDay();
       const daysUntilSunday = (7 - dayOfWeek) % 7;
       const target = new Date(now);
       target.setDate(now.getDate() + (daysUntilSunday === 0 ? 7 : daysUntilSunday));
@@ -53,38 +59,78 @@ export const WeeklyLeaderboardModal: React.FC<{
     return () => clearInterval(interval);
   }, []);
 
-  // Deterministically sort and rank users based on registeredUsers + curated realistic top performers
-  const topEarners: LeaderboardUser[] = [
-    { rank: 1, name: 'Vikram Rajput', mobile: '+91 98*** 1421', vipTag: 'VIP LV 5', totalEarned: 18450, prizeAmount: 1000, badge: '🥇 Champion' },
-    { rank: 2, name: 'Pooja Verma', mobile: '+91 97*** 8920', vipTag: 'VIP LV 4', totalEarned: 14200, prizeAmount: 500, badge: '🥈 Runner-Up' },
-    { rank: 3, name: 'Amitabh Sharma', mobile: '+91 91*** 3314', vipTag: 'VIP LV 3', totalEarned: 11800, prizeAmount: 250, badge: '🥉 Top 3' },
-    { rank: 4, name: 'Deepak Maurya', mobile: '+91 96*** 4519', vipTag: 'VIP LV 3', totalEarned: 9650, prizeAmount: 100 },
-    { rank: 5, name: 'Neha Kumari', mobile: '+91 94*** 7120', vipTag: 'VIP LV 2', totalEarned: 8400, prizeAmount: 100 },
-    { rank: 6, name: 'Sanjay Patel', mobile: '+91 88*** 6012', vipTag: 'VIP LV 2', totalEarned: 7200, prizeAmount: 50 },
-    { rank: 7, name: 'Rakesh Dubey', mobile: '+91 80*** 9145', vipTag: 'VIP LV 2', totalEarned: 6500, prizeAmount: 50 },
-    { rank: 8, name: 'Anjali Gupta', mobile: '+91 79*** 3218', vipTag: 'VIP LV 1', totalEarned: 5800, prizeAmount: 50 },
-    { rank: 9, name: 'Manoj Tiwari', mobile: '+91 74*** 1849', vipTag: 'VIP LV 1', totalEarned: 5100, prizeAmount: 50 },
-    { rank: 10, name: 'Kavita Joshi', mobile: '+91 70*** 5501', vipTag: 'VIP LV 1', totalEarned: 4650, prizeAmount: 50 },
-  ];
+  const topEarners: LeaderboardUser[] = useMemo(() => {
+    const configured =
+      Array.isArray(adminSettings.leaderboardTopEarners) && adminSettings.leaderboardTopEarners.length > 0
+        ? adminSettings.leaderboardTopEarners
+        : defaultLeaderboardEarners;
 
-  const topReferrers: LeaderboardUser[] = [
-    { rank: 1, name: 'Rajesh Mishra', mobile: '+91 98*** 9912', vipTag: 'VIP LV 5', totalReferrals: 84, prizeAmount: 1000, badge: '🥇 Viral King' },
-    { rank: 2, name: 'Sunita Chauhan', mobile: '+91 95*** 4120', vipTag: 'VIP LV 4', totalReferrals: 62, prizeAmount: 500, badge: '🥈 Top Promoter' },
-    { rank: 3, name: 'Manoj Meena', mobile: '+91 90*** 1834', vipTag: 'VIP LV 3', totalReferrals: 49, prizeAmount: 250, badge: '🥉 Bronze' },
-    { rank: 4, name: 'Komal Yadav', mobile: '+91 89*** 2210', vipTag: 'VIP LV 3', totalReferrals: 38, prizeAmount: 100 },
-    { rank: 5, name: 'Arvind Soni', mobile: '+91 85*** 7731', vipTag: 'VIP LV 2', totalReferrals: 31, prizeAmount: 100 },
-    { rank: 6, name: 'Shweta Rawat', mobile: '+91 82*** 9184', vipTag: 'VIP LV 2', totalReferrals: 25, prizeAmount: 50 },
-    { rank: 7, name: 'Hemant Nayak', mobile: '+91 78*** 4510', vipTag: 'VIP LV 1', totalReferrals: 21, prizeAmount: 50 },
-    { rank: 8, name: 'Pawan Bhatt', mobile: '+91 75*** 8812', vipTag: 'VIP LV 1', totalReferrals: 18, prizeAmount: 50 },
-    { rank: 9, name: 'Divya Pandey', mobile: '+91 72*** 3190', vipTag: 'VIP LV 1', totalReferrals: 15, prizeAmount: 50 },
-    { rank: 10, name: 'Alok Jain', mobile: '+91 70*** 1120', vipTag: 'VIP LV 1', totalReferrals: 12, prizeAmount: 50 },
-  ];
+    const myCleanMob = normalizeMobile10(user?.mobile);
+    const merged = configured.map((entry) => {
+      const entryMob = normalizeMobile10(entry.userMobile || entry.mobile);
+      const liveUser =
+        myCleanMob && entryMob === myCleanMob
+          ? user
+          : registeredUsers.find((u) => normalizeMobile10(u.mobile) === entryMob);
+
+      if (liveUser) {
+        return {
+          ...entry,
+          name: liveUser.name || entry.name,
+          mobile: maskMobile(liveUser.mobile),
+          vipTag: liveUser.vipTag || (liveUser.vipLevel ? `VIP LV ${liveUser.vipLevel}` : entry.vipTag),
+          totalEarned: Math.max(0, Number(liveUser.totalEarned ?? entry.totalEarned ?? 0)),
+        };
+      }
+      return entry;
+    });
+
+    return [...merged]
+      .sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0))
+      .map((item, idx) => ({ ...item, rank: idx + 1 }));
+  }, [adminSettings.leaderboardTopEarners, registeredUsers, user]);
+
+  const topReferrers: LeaderboardUser[] = useMemo(() => {
+    const configured =
+      Array.isArray(adminSettings.leaderboardTopReferrers) && adminSettings.leaderboardTopReferrers.length > 0
+        ? adminSettings.leaderboardTopReferrers
+        : defaultLeaderboardReferrers;
+
+    return [...configured]
+      .sort((a, b) => (Number(b.totalReferrals) || 0) - (Number(a.totalReferrals) || 0))
+      .map((item, idx) => ({ ...item, rank: idx + 1 }));
+  }, [adminSettings.leaderboardTopReferrers]);
+
+  const myInvitesCount = useMemo(
+    () => buildTeamHierarchy(user, registeredUsers).totalMembers,
+    [user.referralCode, user.mobile, user.previousReferralCodes, registeredUsers]
+  );
 
   const currentList = tab === 'earners' ? topEarners : topReferrers;
+  const myRank = useMemo(() => {
+    const myMob = normalizeMobile10(user?.mobile);
+    const matched = currentList.find((item) => {
+      const itemMob = normalizeMobile10(item.userMobile || item.mobile);
+      if (myMob && itemMob && itemMob === myMob) return true;
+      return false;
+    });
+    if (matched) return matched.rank;
+
+    const myScore = tab === 'earners' ? Number(user?.totalEarned) || 0 : myInvitesCount;
+    const betterCount = currentList.filter((item) => {
+      const score = tab === 'earners' ? Number(item.totalEarned) || 0 : Number(item.totalReferrals) || 0;
+      return score > myScore;
+    }).length;
+    return betterCount + 1;
+  }, [currentList, tab, user?.mobile, user?.totalEarned, myInvitesCount]);
+
   const first = currentList[0];
   const second = currentList[1];
   const third = currentList[2];
   const rest = currentList.slice(3);
+
+  const contestTitle = adminSettings.leaderboardTitle?.trim() || 'Weekly Mega Contest 🏆';
+  const prizePoolText = adminSettings.leaderboardPrizePoolText?.trim() || '₹2,500 Prize Pool Every Sunday';
 
   if (!isOpen) return null;
 
@@ -99,16 +145,16 @@ export const WeeklyLeaderboardModal: React.FC<{
             </div>
             <div>
               <h3 className="text-sm font-black text-slate-950 leading-tight">
-                Weekly Mega Contest 🏆
+                {contestTitle}
               </h3>
               <p className="text-[10px] text-amber-950 font-bold flex items-center gap-1">
-                <span>₹2,500 Prize Pool Every Sunday</span>
+                <span>{prizePoolText}</span>
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-full text-slate-950/80 hover:text-slate-950 hover:bg-white/20 transition"
+            className="p-1 rounded-full text-slate-950/80 hover:text-slate-950 hover:bg-white/20 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -132,7 +178,7 @@ export const WeeklyLeaderboardModal: React.FC<{
         <div className="flex p-2 bg-slate-900 border-b border-white/10 gap-2 shrink-0">
           <button
             onClick={() => setTab('earners')}
-            className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition ${
+            className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
               tab === 'earners'
                 ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-md font-black'
                 : 'text-slate-400 hover:text-white'
@@ -143,7 +189,7 @@ export const WeeklyLeaderboardModal: React.FC<{
           </button>
           <button
             onClick={() => setTab('referrers')}
-            className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition ${
+            className={`flex-1 py-1.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
               tab === 'referrers'
                 ? 'bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-md font-black'
                 : 'text-slate-400 hover:text-white'
@@ -165,13 +211,13 @@ export const WeeklyLeaderboardModal: React.FC<{
                   2
                 </div>
                 <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-slate-300 to-slate-100 text-slate-950 font-black text-xs flex items-center justify-center mb-1 shadow-sm">
-                  {second.name.charAt(0)}
+                  {(second.name || 'M').charAt(0)}
                 </div>
                 <span className="text-[11px] font-black text-white truncate max-w-full block">
-                  {second.name.split(' ')[0]}
+                  {(second.name || 'Member').split(' ')[0]}
                 </span>
                 <span className="text-[9px] font-mono text-emerald-400 font-bold block mt-0.5">
-                  {tab === 'earners' ? `₹${second.totalEarned?.toLocaleString('en-IN')}` : `${second.totalReferrals} Invites`}
+                  {tab === 'earners' ? `₹${(second.totalEarned || 0).toLocaleString('en-IN')}` : `${second.totalReferrals || 0} Invites`}
                 </span>
                 <span className="mt-1 text-[8px] font-black bg-slate-700 text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-400/30">
                   Prize ₹{second.prizeAmount}
@@ -187,13 +233,13 @@ export const WeeklyLeaderboardModal: React.FC<{
                   1
                 </div>
                 <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-400 to-yellow-300 text-slate-950 font-black text-sm flex items-center justify-center mb-1 shadow-md border-2 border-white">
-                  {first.name.charAt(0)}
+                  {(first.name || 'M').charAt(0)}
                 </div>
                 <span className="text-xs font-black text-white truncate max-w-full block">
-                  {first.name.split(' ')[0]}
+                  {(first.name || 'Member').split(' ')[0]}
                 </span>
                 <span className="text-[10px] font-mono text-amber-300 font-black block mt-0.5">
-                  {tab === 'earners' ? `₹${first.totalEarned?.toLocaleString('en-IN')}` : `${first.totalReferrals} Invites`}
+                  {tab === 'earners' ? `₹${(first.totalEarned || 0).toLocaleString('en-IN')}` : `${first.totalReferrals || 0} Invites`}
                 </span>
                 <span className="mt-1 text-[9px] font-black bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full shadow-sm">
                   Prize ₹{first.prizeAmount} 👑
@@ -208,13 +254,13 @@ export const WeeklyLeaderboardModal: React.FC<{
                   3
                 </div>
                 <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-amber-700 to-amber-600 text-white font-black text-xs flex items-center justify-center mb-1 shadow-sm">
-                  {third.name.charAt(0)}
+                  {(third.name || 'M').charAt(0)}
                 </div>
                 <span className="text-[11px] font-black text-white truncate max-w-full block">
-                  {third.name.split(' ')[0]}
+                  {(third.name || 'Member').split(' ')[0]}
                 </span>
                 <span className="text-[9px] font-mono text-emerald-400 font-bold block mt-0.5">
-                  {tab === 'earners' ? `₹${third.totalEarned?.toLocaleString('en-IN')}` : `${third.totalReferrals} Invites`}
+                  {tab === 'earners' ? `₹${(third.totalEarned || 0).toLocaleString('en-IN')}` : `${third.totalReferrals || 0} Invites`}
                 </span>
                 <span className="mt-1 text-[8px] font-black bg-amber-950 text-amber-300 px-1.5 py-0.2 rounded-full border border-amber-400/30">
                   Prize ₹{third.prizeAmount}
@@ -223,42 +269,44 @@ export const WeeklyLeaderboardModal: React.FC<{
             )}
           </div>
 
-          {/* RANKS 4 TO 10 LIST */}
-          <div className="space-y-1.5">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-1">
-              Runners Up (Ranks 4 - 10)
-            </span>
-            {rest.map((u) => (
-              <div
-                key={u.rank}
-                className="bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl p-2 px-3 flex items-center justify-between text-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-5 text-center font-bold text-slate-400 font-mono text-xs">
-                    #{u.rank}
-                  </span>
-                  <div className="w-7 h-7 rounded-xl bg-slate-800 text-white font-bold text-[11px] flex items-center justify-center shrink-0">
-                    {u.name.charAt(0)}
-                  </div>
-                  <div className="min-w-0">
-                    <span className="font-bold text-white block truncate text-[11px]">
-                      {u.name}
+          {/* RANKS 4 TO 10+ LIST */}
+          {rest.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block px-1">
+                Runners Up (Ranks 4 - {currentList.length})
+              </span>
+              {rest.map((u) => (
+                <div
+                  key={`${u.rank}_${u.mobile}_${u.name}`}
+                  className="bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl p-2 px-3 flex items-center justify-between text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-5 text-center font-bold text-slate-400 font-mono text-xs">
+                      #{u.rank}
                     </span>
-                    <span className="text-[9px] text-slate-400 font-mono">{u.mobile}</span>
+                    <div className="w-7 h-7 rounded-xl bg-slate-800 text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                      {(u.name || 'M').charAt(0)}
+                    </div>
+                    <div className="min-w-0">
+                      <span className="font-bold text-white block truncate text-[11px]">
+                        {u.name}
+                      </span>
+                      <span className="text-[9px] text-slate-400 font-mono">{u.mobile}</span>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <span className="font-mono font-black text-emerald-400 text-[11px] block">
+                      {tab === 'earners' ? `₹${(u.totalEarned || 0).toLocaleString('en-IN')}` : `${u.totalReferrals || 0} Invites`}
+                    </span>
+                    <span className="text-[8px] font-bold text-amber-300 bg-amber-400/10 px-1.5 py-0.2 rounded">
+                      +₹{u.prizeAmount} Prize
+                    </span>
                   </div>
                 </div>
-
-                <div className="text-right shrink-0">
-                  <span className="font-mono font-black text-emerald-400 text-[11px] block">
-                    {tab === 'earners' ? `₹${u.totalEarned?.toLocaleString('en-IN')}` : `${u.totalReferrals} Invites`}
-                  </span>
-                  <span className="text-[8px] font-bold text-amber-300 bg-amber-400/10 px-1.5 py-0.2 rounded">
-                    +₹{u.prizeAmount} Prize
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* STICKY USER RANK FOOTER */}
@@ -268,10 +316,12 @@ export const WeeklyLeaderboardModal: React.FC<{
               Your Current Status
             </span>
             <div className="text-xs font-black text-white flex items-center gap-1.5">
-              <span className="text-amber-400">Rank #14</span>
+              <span className="text-amber-400">Rank #{myRank}</span>
               <span>&bull;</span>
               <span className="text-emerald-400 font-mono">
-                {tab === 'earners' ? `₹${user.totalEarned?.toFixed(0) || '0'} Earned` : '0 Invites'}
+                {tab === 'earners'
+                  ? `₹${(Number(user.totalEarned) || 0).toLocaleString('en-IN')} Earned`
+                  : `${myInvitesCount} Invites`}
               </span>
             </div>
           </div>

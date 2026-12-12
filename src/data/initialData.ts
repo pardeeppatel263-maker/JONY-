@@ -1,4 +1,4 @@
-import { UserProfile, PlanItem, TransactionItem, TaskItem, SurveyItem, AppNotification } from '../types';
+import { UserProfile, PlanItem, TransactionItem, TaskItem, SurveyItem, AppNotification, LeaderboardUser } from '../types';
 
 export const emptyUser: UserProfile = {
   name: '',
@@ -303,3 +303,30 @@ export const surveyQuestions = [
     ],
   },
 ];
+
+export const defaultLeaderboardEarners: LeaderboardUser[] = [
+  { rank: 1, name: 'Vikram Rajput', mobile: '+91 98*** 1421', vipTag: 'VIP LV 5', totalEarned: 18450, prizeAmount: 1000, badge: '🥇 Champion' },
+  { rank: 2, name: 'Pooja Verma', mobile: '+91 97*** 8920', vipTag: 'VIP LV 4', totalEarned: 14200, prizeAmount: 500, badge: '🥈 Runner-Up' },
+  { rank: 3, name: 'Amitabh Sharma', mobile: '+91 91*** 3314', vipTag: 'VIP LV 3', totalEarned: 11800, prizeAmount: 250, badge: '🥉 Top 3' },
+  { rank: 4, name: 'Deepak Maurya', mobile: '+91 96*** 4519', vipTag: 'VIP LV 3', totalEarned: 9650, prizeAmount: 100 },
+  { rank: 5, name: 'Neha Kumari', mobile: '+91 94*** 7120', vipTag: 'VIP LV 2', totalEarned: 8400, prizeAmount: 100 },
+  { rank: 6, name: 'Sanjay Patel', mobile: '+91 88*** 6012', vipTag: 'VIP LV 2', totalEarned: 7200, prizeAmount: 50 },
+  { rank: 7, name: 'Rakesh Dubey', mobile: '+91 80*** 9145', vipTag: 'VIP LV 2', totalEarned: 6500, prizeAmount: 50 },
+  { rank: 8, name: 'Anjali Gupta', mobile: '+91 79*** 3218', vipTag: 'VIP LV 1', totalEarned: 5800, prizeAmount: 50 },
+  { rank: 9, name: 'Manoj Tiwari', mobile: '+91 74*** 1849', vipTag: 'VIP LV 1', totalEarned: 5100, prizeAmount: 50 },
+  { rank: 10, name: 'Kavita Joshi', mobile: '+91 70*** 5501', vipTag: 'VIP LV 1', totalEarned: 4650, prizeAmount: 50 },
+];
+
+export const defaultLeaderboardReferrers: LeaderboardUser[] = [
+  { rank: 1, name: 'Rajesh Mishra', mobile: '+91 98*** 9912', vipTag: 'VIP LV 5', totalReferrals: 84, prizeAmount: 1000, badge: '🥇 Viral King' },
+  { rank: 2, name: 'Sunita Chauhan', mobile: '+91 95*** 4120', vipTag: 'VIP LV 4', totalReferrals: 62, prizeAmount: 500, badge: '🥈 Top Promoter' },
+  { rank: 3, name: 'Manoj Meena', mobile: '+91 90*** 1834', vipTag: 'VIP LV 3', totalReferrals: 49, prizeAmount: 250, badge: '🥉 Bronze' },
+  { rank: 4, name: 'Komal Yadav', mobile: '+91 89*** 2210', vipTag: 'VIP LV 3', totalReferrals: 38, prizeAmount: 100 },
+  { rank: 5, name: 'Arvind Soni', mobile: '+91 85*** 7731', vipTag: 'VIP LV 2', totalReferrals: 31, prizeAmount: 100 },
+  { rank: 6, name: 'Shweta Rawat', mobile: '+91 82*** 9184', vipTag: 'VIP LV 2', totalReferrals: 25, prizeAmount: 50 },
+  { rank: 7, name: 'Hemant Nayak', mobile: '+91 78*** 4510', vipTag: 'VIP LV 1', totalReferrals: 21, prizeAmount: 50 },
+  { rank: 8, name: 'Pawan Bhatt', mobile: '+91 75*** 8812', vipTag: 'VIP LV 1', totalReferrals: 18, prizeAmount: 50 },
+  { rank: 9, name: 'Divya Pandey', mobile: '+91 72*** 3190', vipTag: 'VIP LV 1', totalReferrals: 15, prizeAmount: 50 },
+  { rank: 10, name: 'Alok Jain', mobile: '+91 70*** 1120', vipTag: 'VIP LV 1', totalReferrals: 12, prizeAmount: 50 },
+];
+

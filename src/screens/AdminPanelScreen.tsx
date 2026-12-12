@@ -73,6 +73,7 @@ import {
   History,
   ListPlus,
   Loader2,
+  Trophy,
 } from 'lucide-react';
 import {
   PlanItem,
@@ -84,6 +85,7 @@ import {
   AdminSettings,
   AdminAuditLog,
   CustomTaskItem,
+  LeaderboardUser,
 } from '../types';
 import { compressImage } from '../utils/imageCompressor';
 import { extractYouTubeId } from '../components/modals/VideoTaskModal';
@@ -94,7 +96,12 @@ import {
 } from '../utils/logoDownloader';
 import { PhonePeIcon, GPayIcon, PaytmIcon, BhimIcon, UpiIcon } from '../components/PaymentIcons';
 import { sendWhatsAppOtp } from '../utils/whatsappOtp';
-import { defaultLevel0Plan, initialPlans } from '../data/initialData';
+import {
+  defaultLevel0Plan,
+  initialPlans,
+  defaultLeaderboardEarners,
+  defaultLeaderboardReferrers,
+} from '../data/initialData';
 import { PaymentGatewaysManager } from '../components/PaymentGatewaysManager';
 import { formatDisplayUtr } from '../utils/utrUtils';
 
@@ -169,6 +176,7 @@ export const AdminPanelScreen: React.FC = () => {
     addNewSurvey,
     deleteSurvey,
     adminUpdateUser,
+    adminUpdateUserEarning,
     adminDeleteUser,
     adminBlockUser,
     adminUnblockUser,
@@ -231,6 +239,7 @@ export const AdminPanelScreen: React.FC = () => {
     | 'notice'
     | 'megabonus'
     | 'spinwin'
+    | 'leaderboard'
     | 'gateway'
     | 'drampay'
     | 'qopay'
@@ -257,6 +266,7 @@ export const AdminPanelScreen: React.FC = () => {
           'notice',
           'megabonus',
           'spinwin',
+          'leaderboard',
           'gateway',
           'drampay',
           'qopay',
@@ -900,6 +910,179 @@ export const AdminPanelScreen: React.FC = () => {
   const [megaBonusClaimSearch, setMegaBonusClaimSearch] = useState('');
   const [isSavingMegaBonus, setIsSavingMegaBonus] = useState(false);
 
+  // Feature: Leaderboard Manager & User Earning Updater
+  const [leaderboardTitleInput, setLeaderboardTitleInput] = useState(
+    adminSettings.leaderboardTitle || 'Weekly Mega Contest 🏆'
+  );
+  const [leaderboardPrizePoolInput, setLeaderboardPrizePoolInput] = useState(
+    adminSettings.leaderboardPrizePoolText || '₹2,500 Prize Pool Every Sunday'
+  );
+  const [leaderboardEarnersInput, setLeaderboardEarnersInput] = useState<LeaderboardUser[]>(
+    Array.isArray(adminSettings.leaderboardTopEarners) && adminSettings.leaderboardTopEarners.length > 0
+      ? adminSettings.leaderboardTopEarners
+      : defaultLeaderboardEarners
+  );
+  const [leaderboardReferrersInput, setLeaderboardReferrersInput] = useState<LeaderboardUser[]>(
+    Array.isArray(adminSettings.leaderboardTopReferrers) && adminSettings.leaderboardTopReferrers.length > 0
+      ? adminSettings.leaderboardTopReferrers
+      : defaultLeaderboardReferrers
+  );
+  const [leaderboardSubTab, setLeaderboardSubTab] = useState<'users' | 'earners' | 'referrers'>('users');
+  const [leaderboardSearch, setLeaderboardSearch] = useState('');
+  const [editingLeaderboardUser, setEditingLeaderboardUser] = useState<{
+    mobile: string;
+    name: string;
+    currentEarned: number;
+    currentBalance: number;
+    newEarned: string;
+    syncWallet: boolean;
+    reason: string;
+  } | null>(null);
+  const [isUpdatingUserEarning, setIsUpdatingUserEarning] = useState(false);
+  const [isSavingLeaderboardSettings, setIsSavingLeaderboardSettings] = useState(false);
+
+  const rankedRegisteredUsers = useMemo(() => {
+    return [...registeredUsers].sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0));
+  }, [registeredUsers]);
+
+  const handleConfirmUserEarningUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLeaderboardUser) return;
+    const parsedEarned = parseFloat(editingLeaderboardUser.newEarned);
+    if (isNaN(parsedEarned) || parsedEarned < 0) {
+      showToast('⚠️ Please enter a valid non-negative earning amount.');
+      return;
+    }
+    setIsUpdatingUserEarning(true);
+    try {
+      const ok = await adminUpdateUserEarning(editingLeaderboardUser.mobile, parsedEarned, {
+        syncWalletBalance: editingLeaderboardUser.syncWallet,
+        reason: editingLeaderboardUser.reason.trim() || 'Updated via Admin Leaderboard Panel',
+      });
+      if (ok) {
+        const cleanEditMob = editingLeaderboardUser.mobile.replace(/\D/g, '').slice(-10);
+        const updatedList = leaderboardEarnersInput
+          .map((item) => {
+            const itemMob = (item.userMobile || item.mobile || '').replace(/\D/g, '').slice(-10);
+            if (cleanEditMob && itemMob === cleanEditMob) {
+              return { ...item, totalEarned: parsedEarned };
+            }
+            return item;
+          })
+          .sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0))
+          .map((item, idx) => ({ ...item, rank: idx + 1 }));
+        setLeaderboardEarnersInput(updatedList);
+        if (
+          Array.isArray(adminSettings.leaderboardTopEarners) &&
+          adminSettings.leaderboardTopEarners.some(
+            (item) => (item.userMobile || item.mobile || '').replace(/\D/g, '').slice(-10) === cleanEditMob
+          )
+        ) {
+          await updateAdminSettings({
+            leaderboardTopEarners: updatedList,
+            leaderboardUpdatedAt: Date.now(),
+          });
+        }
+        setEditingLeaderboardUser(null);
+      }
+    } finally {
+      setIsUpdatingUserEarning(false);
+    }
+  };
+
+  const handleSyncRealUsersToLeaderboard = async (mode: 'earners' | 'referrers', publishNow = false) => {
+    const defaultPrizes = [1000, 500, 250, 100, 100, 50, 50, 50, 50, 50];
+    const maskMob = (m?: string) => {
+      const d = (m || '').replace(/\D/g, '').slice(-10);
+      return d.length === 10 ? `+91 ${d.slice(0, 2)}*** ${d.slice(-4)}` : m || '+91 98*** 0000';
+    };
+    if (mode === 'earners') {
+      const top10: LeaderboardUser[] = [...registeredUsers]
+        .sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0))
+        .slice(0, 10)
+        .map((u, idx) => ({
+          rank: idx + 1,
+          name: u.name || 'Member',
+          mobile: maskMob(u.mobile),
+          userMobile: (u.mobile || '').replace(/\D/g, '').slice(-10),
+          vipTag: u.vipTag || (u.vipLevel ? `VIP LV ${u.vipLevel}` : 'Free Starter'),
+          totalEarned: Math.round((Number(u.totalEarned) || 0) * 100) / 100,
+          prizeAmount: defaultPrizes[idx] || 50,
+          badge: idx === 0 ? '🥇 Champion' : idx === 1 ? '🥈 Runner-Up' : idx === 2 ? '🥉 Top 3' : undefined,
+        }));
+      setLeaderboardEarnersInput(top10);
+      if (publishNow) {
+        await handleSaveLeaderboardSettings(top10, undefined);
+      } else {
+        showToast('✓ Top 10 real earners synced! Click Save & Publish to update users.');
+      }
+    } else {
+      const top10: LeaderboardUser[] = registeredUsers
+        .map((u) => ({
+          u,
+          invites: buildTeamHierarchy(u, registeredUsers).totalMembers,
+        }))
+        .sort((a, b) => b.invites - a.invites)
+        .slice(0, 10)
+        .map(({ u, invites }, idx) => ({
+          rank: idx + 1,
+          name: u.name || 'Member',
+          mobile: maskMob(u.mobile),
+          userMobile: (u.mobile || '').replace(/\D/g, '').slice(-10),
+          vipTag: u.vipTag || (u.vipLevel ? `VIP LV ${u.vipLevel}` : 'Free Starter'),
+          totalReferrals: invites,
+          prizeAmount: defaultPrizes[idx] || 50,
+          badge: idx === 0 ? '🥇 Viral King' : idx === 1 ? '🥈 Top Promoter' : idx === 2 ? '🥉 Bronze' : undefined,
+        }));
+      setLeaderboardReferrersInput(top10);
+      if (publishNow) {
+        await handleSaveLeaderboardSettings(undefined, top10);
+      } else {
+        showToast('✓ Top 10 real referrers synced! Click Save & Publish to update users.');
+      }
+    }
+  };
+
+  const handleSaveLeaderboardSettings = async (
+    overrideEarners?: LeaderboardUser[],
+    overrideReferrers?: LeaderboardUser[]
+  ) => {
+    setIsSavingLeaderboardSettings(true);
+    try {
+      const sortedEarners = [...(overrideEarners || leaderboardEarnersInput)]
+        .sort((a, b) => (Number(b.totalEarned) || 0) - (Number(a.totalEarned) || 0))
+        .map((item, idx) => ({
+          ...item,
+          rank: idx + 1,
+          totalEarned: Math.max(0, Number(item.totalEarned) || 0),
+          prizeAmount: Math.max(0, Number(item.prizeAmount) || 0),
+        }));
+      const sortedReferrers = [...(overrideReferrers || leaderboardReferrersInput)]
+        .sort((a, b) => (Number(b.totalReferrals) || 0) - (Number(a.totalReferrals) || 0))
+        .map((item, idx) => ({
+          ...item,
+          rank: idx + 1,
+          totalReferrals: Math.max(0, Number(item.totalReferrals) || 0),
+          prizeAmount: Math.max(0, Number(item.prizeAmount) || 0),
+        }));
+      setLeaderboardEarnersInput(sortedEarners);
+      setLeaderboardReferrersInput(sortedReferrers);
+      await updateAdminSettings({
+        leaderboardEnabled: true,
+        leaderboardTitle: leaderboardTitleInput.trim() || 'Weekly Mega Contest 🏆',
+        leaderboardPrizePoolText: leaderboardPrizePoolInput.trim() || '₹2,500 Prize Pool Every Sunday',
+        leaderboardTopEarners: sortedEarners,
+        leaderboardTopReferrers: sortedReferrers,
+        leaderboardUpdatedAt: Date.now(),
+      });
+      showToast('🏆 Leaderboard updated & published live for all users!');
+    } catch {
+      showToast('❌ Failed to save Leaderboard settings.');
+    } finally {
+      setIsSavingLeaderboardSettings(false);
+    }
+  };
+
   useEffect(() => {
     if (adminSettings) {
       setMegaBonusEnabled(adminSettings.megaBonusEnabled === true);
@@ -929,6 +1112,14 @@ export const AdminPanelScreen: React.FC = () => {
       if (adminSettings.megaBonusAutoExpire !== undefined) setMegaBonusAutoExpire(adminSettings.megaBonusAutoExpire);
       if (adminSettings.megaBonusAutoStopOnLimit !== undefined) setMegaBonusAutoStopOnLimit(adminSettings.megaBonusAutoStopOnLimit);
       if (adminSettings.megaBonusBannerTheme) setMegaBonusBannerTheme(adminSettings.megaBonusBannerTheme);
+      if (adminSettings.leaderboardTitle) setLeaderboardTitleInput(adminSettings.leaderboardTitle);
+      if (adminSettings.leaderboardPrizePoolText) setLeaderboardPrizePoolInput(adminSettings.leaderboardPrizePoolText);
+      if (Array.isArray(adminSettings.leaderboardTopEarners) && adminSettings.leaderboardTopEarners.length > 0) {
+        setLeaderboardEarnersInput(adminSettings.leaderboardTopEarners);
+      }
+      if (Array.isArray(adminSettings.leaderboardTopReferrers) && adminSettings.leaderboardTopReferrers.length > 0) {
+        setLeaderboardReferrersInput(adminSettings.leaderboardTopReferrers);
+      }
     }
   }, [adminSettings]);
 
@@ -2452,6 +2643,18 @@ export const AdminPanelScreen: React.FC = () => {
                 (adminSettings.spinEnabled === true) ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'
               }`}
             />
+          </button>
+
+          <button
+            onClick={() => setActiveTab('leaderboard')}
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
+              activeTab === 'leaderboard'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 text-slate-950 font-black shadow-lg shadow-amber-500/25 ring-2 ring-amber-300'
+                : 'text-amber-300 hover:text-amber-200 hover:bg-amber-500/10 border border-amber-500/25'
+            }`}
+          >
+            <Trophy className="w-4 h-4" />
+            <span>🏆 Leaderboard</span>
           </button>
 
           {/* SEPARATE TAB 1: DRAMPAY GATEWAY */}
@@ -5052,6 +5255,7 @@ export const AdminPanelScreen: React.FC = () => {
                 { id: 'withdrawal_rejected', label: 'Withdrawal Rejections' },
                 { id: 'deposit_approved', label: 'Deposit Approvals' },
                 { id: 'deposit_rejected', label: 'Deposit Rejections' },
+                { id: 'leaderboard_earning_update', label: 'Leaderboard Earnings' },
                 { id: 'clean_test_data', label: 'Clean Test Data' },
               ].map((pill) => (
                 <button
@@ -5122,6 +5326,8 @@ export const AdminPanelScreen: React.FC = () => {
                               return <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Deposit Approved</span>;
                             case 'deposit_rejected':
                               return <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">Deposit Rejected</span>;
+                            case 'leaderboard_earning_update':
+                              return <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">Leaderboard Earning</span>;
                             case 'clean_test_data':
                               return <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">Test Cleaned</span>;
                             default:
@@ -6922,6 +7128,523 @@ export const AdminPanelScreen: React.FC = () => {
                 )}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* ========================================================= */}
+        {/* TAB: LEADERBOARD & USER EARNINGS MANAGER                  */}
+        {/* ========================================================= */}
+        {activeTab === 'leaderboard' && (
+          <div className="max-w-5xl mx-auto space-y-6">
+            {/* Hero Header */}
+            <div className="bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 rounded-3xl p-6 text-slate-950 shadow-xl shadow-amber-500/20 relative overflow-hidden">
+              <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-950 text-amber-300 text-[10px] font-black uppercase tracking-wider inline-block">
+                    LEADERBOARD &amp; USER EARNING CONTROL
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-black text-slate-950 flex items-center gap-2">
+                    <Trophy className="w-6 h-6" />
+                    <span>Leaderboard &amp; User Earnings Manager</span>
+                  </h2>
+                  <p className="text-xs font-bold text-slate-900/90 max-w-2xl">
+                    Kisi bhi user ka Total Earning (₹) aur Wallet Balance update karein, aur App Leaderboard ke Top Earners &amp; Top Referrers ko live publish karein.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSyncRealUsersToLeaderboard('earners', true)}
+                    disabled={isSavingLeaderboardSettings}
+                    className="px-4 py-2.5 rounded-xl bg-slate-950 text-amber-300 font-black text-xs hover:bg-slate-900 active:scale-95 transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  >
+                    <Zap className="w-4 h-4 text-amber-300 fill-amber-300" />
+                    <span>Sync Top 10 Real Users Live</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Sub-Navigation Switch */}
+            <div className="flex flex-wrap items-center gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setLeaderboardSubTab('users')}
+                className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer ${
+                  leaderboardSubTab === 'users'
+                    ? 'bg-amber-400 text-slate-950 shadow-md'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Update User Earnings ({rankedRegisteredUsers.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeaderboardSubTab('earners')}
+                className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer ${
+                  leaderboardSubTab === 'earners'
+                    ? 'bg-emerald-400 text-slate-950 shadow-md'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <TrendingUp className="w-4 h-4" />
+                <span>App Top Earners List ({leaderboardEarnersInput.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeaderboardSubTab('referrers')}
+                className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer ${
+                  leaderboardSubTab === 'referrers'
+                    ? 'bg-cyan-400 text-slate-950 shadow-md'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Award className="w-4 h-4" />
+                <span>App Top Referrers List ({leaderboardReferrersInput.length})</span>
+              </button>
+            </div>
+
+            {/* SUB-TAB 1: REAL USERS EARNINGS LIST & DIRECT UPDATER */}
+            {leaderboardSubTab === 'users' && (
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-white">All Users Ranked by Total Earning</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Click &quot;Update Earning&quot; on any user to update their Total Earned (and optionally sync their Wallet Balance).
+                    </p>
+                  </div>
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={leaderboardSearch}
+                      onChange={(e) => setLeaderboardSearch(e.target.value)}
+                      placeholder="Search name, mobile or code..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Inline Modal/Card when editing a user's earning */}
+                {editingLeaderboardUser && (
+                  <form
+                    onSubmit={handleConfirmUserEarningUpdate}
+                    className="bg-slate-950 border-2 border-amber-400/70 rounded-2xl p-4 space-y-3 shadow-lg"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-amber-400 tracking-wider">
+                          Updating User Earning
+                        </span>
+                        <h4 className="text-sm font-black text-white">
+                          {editingLeaderboardUser.name} ({editingLeaderboardUser.mobile})
+                        </h4>
+                        <p className="text-[11px] text-slate-400">
+                          Current Earned: <b className="text-emerald-400">₹{editingLeaderboardUser.currentEarned.toLocaleString('en-IN')}</b> &bull; Wallet Balance: <b className="text-sky-400">₹{editingLeaderboardUser.currentBalance.toLocaleString('en-IN')}</b>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingLeaderboardUser(null)}
+                        className="p-1.5 rounded-lg bg-slate-900 text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-slate-300 block">
+                          New Total Earning (₹)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={editingLeaderboardUser.newEarned}
+                          onChange={(e) =>
+                            setEditingLeaderboardUser({ ...editingLeaderboardUser, newEarned: e.target.value })
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm font-black text-emerald-400 focus:outline-none focus:border-amber-400"
+                          required
+                        />
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {[100, 500, 1000, 5000].map((inc) => (
+                            <button
+                              key={inc}
+                              type="button"
+                              onClick={() => {
+                                const base = parseFloat(editingLeaderboardUser.newEarned) || 0;
+                                setEditingLeaderboardUser({
+                                  ...editingLeaderboardUser,
+                                  newEarned: String(Math.round((base + inc) * 100) / 100),
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] font-black cursor-pointer"
+                            >
+                              +₹{inc}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-slate-300 block">
+                          Reason / Note (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={editingLeaderboardUser.reason}
+                          onChange={(e) =>
+                            setEditingLeaderboardUser({ ...editingLeaderboardUser, reason: e.target.value })
+                          }
+                          placeholder="e.g. Weekly Leaderboard Prize / Earning Sync"
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-400"
+                        />
+                        <label className="flex items-center gap-2 pt-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={editingLeaderboardUser.syncWallet}
+                            onChange={(e) =>
+                              setEditingLeaderboardUser({
+                                ...editingLeaderboardUser,
+                                syncWallet: e.target.checked,
+                              })
+                            }
+                            className="w-4 h-4 rounded accent-amber-400"
+                          />
+                          <span className="text-[11px] font-bold text-amber-300">
+                            Also add/adjust difference in user&apos;s Wallet Balance
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingLeaderboardUser(null)}
+                        className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isUpdatingUserEarning}
+                        className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 font-black text-xs hover:brightness-110 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isUpdatingUserEarning ? 'Saving...' : 'Save User Earning'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Users Leaderboard Table */}
+                <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                  {rankedRegisteredUsers
+                    .filter((u) => {
+                      const q = leaderboardSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        (u.name || '').toLowerCase().includes(q) ||
+                        (u.mobile || '').toLowerCase().includes(q) ||
+                        (u.referralCode || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((u, idx) => {
+                      const teamCount = buildTeamHierarchy(u, registeredUsers).totalMembers;
+                      const cleanMob = (u.mobile || '').replace(/\D/g, '').slice(-10);
+                      return (
+                        <div
+                          key={cleanMob || u.referralCode || idx}
+                          className="bg-slate-950/70 border border-slate-800/90 hover:border-amber-500/40 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-xl font-black text-xs flex items-center justify-center shrink-0 ${
+                                idx === 0
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : idx === 1
+                                  ? 'bg-slate-300 text-slate-950'
+                                  : idx === 2
+                                  ? 'bg-amber-700 text-amber-100'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              #{idx + 1}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-black text-white truncate">
+                                  {u.name || 'Member'}
+                                </span>
+                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-800 text-amber-300 border border-slate-700">
+                                  {u.vipTag || `VIP LV ${u.vipLevel || 0}`}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono flex items-center gap-2 flex-wrap mt-0.5">
+                                <span>{u.mobile}</span>
+                                <span>&bull; Code: {u.referralCode || 'N/A'}</span>
+                                <span>&bull; Team: {teamCount}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                            <div className="text-left sm:text-right">
+                              <div className="text-xs font-black text-emerald-400 font-mono">
+                                Earned: ₹{(Number(u.totalEarned) || 0).toLocaleString('en-IN')}
+                              </div>
+                              <div className="text-[10px] text-sky-400 font-mono">
+                                Wallet: ₹{(Number(u.balance) || 0).toLocaleString('en-IN')}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingLeaderboardUser({
+                                  mobile: cleanMob || u.mobile,
+                                  name: u.name || 'Member',
+                                  currentEarned: Number(u.totalEarned) || 0,
+                                  currentBalance: Number(u.balance) || 0,
+                                  newEarned: String(Number(u.totalEarned) || 0),
+                                  syncWallet: false,
+                                  reason: 'Leaderboard Earning Update',
+                                })
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer active:scale-95 transition shrink-0"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>Update Earning</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {/* SUB-TAB 2 & 3: APP LEADERBOARD POPUP LIST EDITOR */}
+            {(leaderboardSubTab === 'earners' || leaderboardSubTab === 'referrers') && (
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">Contest Title</label>
+                    <input
+                      type="text"
+                      value={leaderboardTitleInput}
+                      onChange={(e) => setLeaderboardTitleInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">Prize Pool Subtitle</label>
+                    <input
+                      type="text"
+                      value={leaderboardPrizePoolInput}
+                      onChange={(e) => setLeaderboardPrizePoolInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSyncRealUsersToLeaderboard(
+                          leaderboardSubTab === 'earners' ? 'earners' : 'referrers',
+                          false
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        Pull Top 10 Real {leaderboardSubTab === 'earners' ? 'Earners' : 'Referrers'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (leaderboardSubTab === 'earners') {
+                          setLeaderboardEarnersInput((prev) => [
+                            ...prev,
+                            {
+                              rank: prev.length + 1,
+                              name: 'New Earner',
+                              mobile: '+91 98*** 0000',
+                              vipTag: 'VIP LV 1',
+                              totalEarned: 1000,
+                              prizeAmount: 50,
+                            },
+                          ]);
+                        } else {
+                          setLeaderboardReferrersInput((prev) => [
+                            ...prev,
+                            {
+                              rank: prev.length + 1,
+                              name: 'New Referrer',
+                              mobile: '+91 98*** 0000',
+                              vipTag: 'VIP LV 1',
+                              totalReferrals: 5,
+                              prizeAmount: 50,
+                            },
+                          ]);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Slot</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+                  {(leaderboardSubTab === 'earners'
+                    ? leaderboardEarnersInput
+                    : leaderboardReferrersInput
+                  ).map((entry, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-slate-950/70 border border-slate-800 rounded-2xl p-3 grid grid-cols-2 sm:grid-cols-6 gap-2 items-center"
+                    >
+                      <div>
+                        <label className="text-[9px] text-slate-400 font-bold block">
+                          Rank #{idx + 1} Name
+                        </label>
+                        <input
+                          type="text"
+                          value={entry.name}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.map((row, i) => (i === idx ? { ...row, name: val } : row));
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-slate-400 font-bold block">Display Mobile</label>
+                        <input
+                          type="text"
+                          value={entry.mobile}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.map((row, i) => (i === idx ? { ...row, mobile: val } : row));
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-slate-400 font-bold block">VIP Tag</label>
+                        <input
+                          type="text"
+                          value={entry.vipTag}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.map((row, i) => (i === idx ? { ...row, vipTag: val } : row));
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-emerald-400 font-bold block">
+                          {leaderboardSubTab === 'earners' ? 'Total Earned (₹)' : 'Invites Count'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={
+                            leaderboardSubTab === 'earners'
+                              ? entry.totalEarned ?? 0
+                              : entry.totalReferrals ?? 0
+                          }
+                          onChange={(e) => {
+                            const num = Math.max(0, Number(e.target.value) || 0);
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.map((row, i) =>
+                                i === idx
+                                  ? leaderboardSubTab === 'earners'
+                                    ? { ...row, totalEarned: num }
+                                    : { ...row, totalReferrals: num }
+                                  : row
+                              );
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-emerald-400 font-black font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[9px] text-amber-300 font-bold block">Prize (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={entry.prizeAmount ?? 0}
+                          onChange={(e) => {
+                            const num = Math.max(0, Number(e.target.value) || 0);
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.map((row, i) => (i === idx ? { ...row, prizeAmount: num } : row));
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 font-bold font-mono"
+                        />
+                      </div>
+
+                      <div className="flex items-end justify-end h-full">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updater = (prev: LeaderboardUser[]) =>
+                              prev.filter((_, i) => i !== idx).map((row, rIdx) => ({ ...row, rank: rIdx + 1 }));
+                            if (leaderboardSubTab === 'earners') setLeaderboardEarnersInput(updater);
+                            else setLeaderboardReferrersInput(updater);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-400 border border-rose-500/30 text-xs font-bold cursor-pointer"
+                          title="Remove Row"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSaveLeaderboardSettings()}
+                  disabled={isSavingLeaderboardSettings}
+                  className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/20 hover:brightness-110 active:scale-98 transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Trophy className="w-4 h-4" />
+                  <span>
+                    {isSavingLeaderboardSettings
+                      ? 'Publishing Leaderboard Live...'
+                      : 'Save & Publish Leaderboard Live to App'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 

@@ -197,6 +197,11 @@ interface AppContextType {
   registeredUsers: RegisteredUserAccount[];
   isPhoneAlreadyRegistered: (mobile: string) => boolean;
   adminUpdateUser: (mobile: string, updates: Partial<RegisteredUserAccount>) => void;
+  adminUpdateUserEarning: (
+    mobile: string,
+    newTotalEarned: number,
+    options?: { syncWalletBalance?: boolean; reason?: string }
+  ) => Promise<boolean>;
   adminDeleteUser: (mobile: string) => Promise<boolean>;
   adminBlockUser: (mobile: string, reason?: string) => Promise<void>;
   adminUnblockUser: (mobile: string) => Promise<void>;
@@ -1181,6 +1186,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ],
     plans: initialPlans,
     plansLockedRevision: PLANS_LOCK_REVISION,
+    leaderboardEnabled: true,
+    leaderboardTitle: 'Weekly Mega Contest 🏆',
+    leaderboardPrizePoolText: '₹2,500 Prize Pool Every Sunday',
+    leaderboardUseLiveUsers: false,
   };
 
   const [isCloudConnected, setIsCloudConnected] = useState<boolean>(() =>
@@ -6602,6 +6611,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const adminUpdateUserEarning = async (
+    mobile: string,
+    newTotalEarned: number,
+    options?: { syncWalletBalance?: boolean; reason?: string }
+  ): Promise<boolean> => {
+    const clean = normalizeMobile(mobile);
+    if (!clean) return false;
+
+    const sanitizedTotalEarned = Math.max(0, Math.round((Number(newTotalEarned) || 0) * 100) / 100);
+    const syncWallet = options?.syncWalletBalance === true;
+    const reasonText = (options?.reason || '').trim() || 'Leaderboard Earning Updated by Admin';
+
+    let targetUser =
+      registeredUsers.find((u) => normalizeMobile(u.mobile) === clean) ||
+      (normalizeMobile(user.mobile) === clean ? (user as RegisteredUserAccount) : undefined);
+
+    try {
+      const snap = await getDocFromServer(doc(db, 'users', clean)).catch(() => getDoc(doc(db, 'users', clean)));
+      if (snap.exists()) {
+        targetUser = { ...(targetUser || {}), ...(snap.data() as RegisteredUserAccount) } as RegisteredUserAccount;
+      }
+    } catch {}
+
+    const oldTotalEarned = Number(targetUser?.totalEarned) || 0;
+    const oldBalance = Number(targetUser?.balance) || 0;
+    const delta = Math.round((sanitizedTotalEarned - oldTotalEarned) * 100) / 100;
+    const newBalance = syncWallet ? Math.max(0, Math.round((oldBalance + delta) * 100) / 100) : oldBalance;
+
+    let updatedTxs = Array.isArray(targetUser?.transactions) ? [...targetUser.transactions] : [];
+    if (syncWallet && delta !== 0) {
+      const nowMs = Date.now();
+      const dayInfo = getFormattedDayInfo(nowMs);
+      const txItem: TransactionItem = {
+        id: `tx_lb_${nowMs}`,
+        type: delta >= 0 ? 'purchase_reward' : 'withdrawal',
+        title: delta >= 0 ? 'Leaderboard Earning Bonus' : 'Leaderboard Earning Adjustment',
+        date: dayInfo.displayString,
+        timestamp: nowMs,
+        taskDate: dayInfo.isoDate,
+        amount: Math.abs(delta),
+        isCredit: delta >= 0,
+        status: 'verified',
+        note: reasonText,
+      };
+      updatedTxs = [txItem, ...updatedTxs];
+    }
+
+    const updates: Partial<RegisteredUserAccount> = {
+      totalEarned: sanitizedTotalEarned,
+      ...(syncWallet ? { balance: newBalance, transactions: updatedTxs } : {}),
+    };
+
+    if (normalizeMobile(user.mobile) === clean) {
+      setUser((prev) => {
+        const nextUser = { ...prev, ...updates };
+        safeSetLocalStorage('taskvibe_user', JSON.stringify(nextUser), 'critical');
+        return nextUser;
+      });
+      if (syncWallet && delta !== 0) {
+        setTransactions(updatedTxs);
+        safeSetLocalStorage('taskvibe_txs', JSON.stringify(updatedTxs), 'critical');
+      }
+    }
+
+    setRegisteredUsers((prev) => {
+      const next = prev.map((u) => (normalizeMobile(u.mobile) === clean ? { ...u, ...updates } : u));
+      safeSetLocalStorage(
+        'taskvibe_registered_users',
+        JSON.stringify(compactRegisteredUsersForStorage(next, user.mobile)),
+        'secondary'
+      );
+      return next;
+    });
+
+    try {
+      await setDoc(doc(db, 'users', clean), cleanFirestoreData(updates), { merge: true });
+    } catch (e) {
+      console.warn('Firestore earning update failed:', e);
+      showToast('❌ Failed to update earning in Cloud Firestore.');
+      return false;
+    }
+
+    logAdminAction(
+      'leaderboard_earning_update',
+      clean,
+      targetUser?.name || clean,
+      `₹${oldTotalEarned}`,
+      `₹${sanitizedTotalEarned}`,
+      syncWallet ? `${reasonText} (Wallet synced: ₹${oldBalance} → ₹${newBalance})` : reasonText
+    );
+    showToast(`✓ ${targetUser?.name || clean} earning updated to ₹${sanitizedTotalEarned.toLocaleString('en-IN')}!`);
+    return true;
+  };
+
   const adminDeleteUser = async (mobile: string): Promise<boolean> => {
     const clean = normalizeMobile(mobile);
     if (!clean) return false;
@@ -9782,6 +9885,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isPhoneAlreadyRegistered,
         checkPhoneExistsInFirestore,
         adminUpdateUser,
+        adminUpdateUserEarning,
         adminDeleteUser,
         adminBlockUser,
         adminUnblockUser,

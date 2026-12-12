@@ -143,6 +143,14 @@ export interface AdminSettings {
   megaBonusAutoExpire?: boolean; // Auto turn off when past endDate
   megaBonusAutoStopOnLimit?: boolean; // Auto turn off when total quota reached
   megaBonusBannerTheme?: 'amber' | 'alert' | 'info' | 'purple';
+  // Weekly Leaderboard Contest Manager (Admin Panel Managed)
+  leaderboardEnabled?: boolean;
+  leaderboardTitle?: string;
+  leaderboardPrizePoolText?: string;
+  leaderboardUseLiveUsers?: boolean;
+  leaderboardTopEarners?: LeaderboardUser[];
+  leaderboardTopReferrers?: LeaderboardUser[];
+  leaderboardUpdatedAt?: number;
 }
 
 export interface AddMoneyTier {
@@ -163,6 +171,7 @@ export interface LeaderboardUser {
   rank: number;
   name: string;
   mobile: string;
+  userMobile?: string;
   avatar?: string;
   vipTag: string;
   totalEarned?: number;
@@ -392,7 +401,8 @@ export interface AdminAuditLog {
     | 'deposit_approved'
     | 'deposit_rejected'
     | 'custom_notification'
-    | 'clean_test_data';
+    | 'clean_test_data'
+    | 'leaderboard_earning_update';
   targetMobile: string;
   targetName?: string;
   oldValue?: string | number;

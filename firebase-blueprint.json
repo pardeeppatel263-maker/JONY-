@@ -63,7 +63,14 @@
         "megaBonusTotalLimit": { "type": "number" },
         "megaBonusClaimedCount": { "type": "number" },
         "megaBonusStartDate": { "type": "string" },
-        "megaBonusEndDate": { "type": "string" }
+        "megaBonusEndDate": { "type": "string" },
+        "leaderboardEnabled": { "type": "boolean" },
+        "leaderboardTitle": { "type": "string" },
+        "leaderboardPrizePoolText": { "type": "string" },
+        "leaderboardUseLiveUsers": { "type": "boolean" },
+        "leaderboardTopEarners": { "type": "array" },
+        "leaderboardTopReferrers": { "type": "array" },
+        "leaderboardUpdatedAt": { "type": "number" }
       }
     },
     "Plan": {

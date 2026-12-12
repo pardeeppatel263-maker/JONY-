@@ -297,6 +297,19 @@ async function findUserByReferralCodeServer(code: string): Promise<{ docId: stri
         const docId = normalizeMobile(data?.mobile) || d.id;
         return { docId, user: data };
       }
+
+      const prevQ = query(
+        collection(db, 'users'),
+        where('previousReferralCodes', 'array-contains-any', candidateCodes),
+        limit(1)
+      );
+      const prevSnap = await getDocs(prevQ);
+      if (!prevSnap.empty) {
+        const d = prevSnap.docs[0];
+        const data = d.data();
+        const docId = normalizeMobile(data?.mobile) || d.id;
+        return { docId, user: data };
+      }
     }
   } catch (err) {
     console.warn('[QO-Pay-Firestore] findUserByReferralCodeServer indexed query error:', err);

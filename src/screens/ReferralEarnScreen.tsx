@@ -29,8 +29,12 @@ export const ReferralEarnScreen: React.FC = () => {
   const referralLink = `${getPublicAppUrl()}/?invite=${encodeURIComponent(referralCode)}`;
 
   const { directTeam, tier2Team, tier3PlusTeam, totalMembers: totalTeamCount } = useMemo(
-    () => buildTeamHierarchy({ referralCode, mobile: user.mobile }, registeredUsers),
-    [referralCode, user.mobile, registeredUsers]
+    () =>
+      buildTeamHierarchy(
+        { referralCode, mobile: user.mobile, previousReferralCodes: user.previousReferralCodes },
+        registeredUsers
+      ),
+    [referralCode, user.mobile, user.previousReferralCodes, registeredUsers]
   );
 
   const handleManualSync = async () => {

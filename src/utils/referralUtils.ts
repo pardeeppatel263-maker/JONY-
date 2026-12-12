@@ -20,15 +20,15 @@ export function normalizeInviteCode(raw?: string | null): string {
  * (their ZTxxxxxx code, legacy TVxxxxxx equivalent, 6-digit numeric suffix, and 10-digit mobile).
  */
 export function buildReferrerIdentifiers(
-  u: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'> | null | undefined
+  u: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile' | 'previousReferralCodes'> | null | undefined
 ): Set<string> {
   const ids = new Set<string>();
   if (!u) return ids;
 
   const cleanMob = normalizeMobile10(u.mobile);
-  const storedCode = normalizeInviteCode(u.referralCode);
-
-  if (storedCode) {
+  const addCodeVariants = (rawCode?: string | null) => {
+    const storedCode = normalizeInviteCode(rawCode);
+    if (!storedCode) return;
     ids.add(storedCode);
     if (storedCode.startsWith('ZT') || storedCode.startsWith('TV')) {
       const suffix = storedCode.slice(2);
@@ -46,6 +46,13 @@ export function buildReferrerIdentifiers(
       ids.add('ZOROTASK123');
       ids.add('TASKVIBE123');
     }
+  };
+
+  const storedCode = normalizeInviteCode(u.referralCode);
+  addCodeVariants(u.referralCode);
+
+  if (Array.isArray(u.previousReferralCodes)) {
+    u.previousReferralCodes.forEach((prevCode) => addCodeVariants(prevCode));
   }
 
   if (cleanMob.length >= 10) {
@@ -66,7 +73,7 @@ export function buildReferrerIdentifiers(
  * for case-sensitive Firestore `where('referredBy', 'in', ...)` queries.
  */
 export function buildFirestoreReferrerQueryValues(
-  u: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'> | null | undefined,
+  u: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile' | 'previousReferralCodes'> | null | undefined,
   includeExtendedVariants = true
 ): string[] {
   const baseIds = buildReferrerIdentifiers(u);
@@ -130,7 +137,7 @@ export interface TeamHierarchyResult {
  * using normalized ZT/TV/6-digit/10-digit mobile equivalence with cycle protection.
  */
 export function buildTeamHierarchy(
-  currentUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'>,
+  currentUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile' | 'previousReferralCodes'>,
   registeredUsers: RegisteredUserAccount[]
 ): TeamHierarchyResult {
   const visitedMobiles = new Set<string>();

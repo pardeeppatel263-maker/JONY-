@@ -9,6 +9,7 @@
         "mobile": { "type": "string" },
         "email": { "type": "string" },
         "referralCode": { "type": "string" },
+        "previousReferralCodes": { "type": "array", "items": { "type": "string" } },
         "referredBy": { "type": "string" },
         "balance": { "type": "number" },
         "totalEarned": { "type": "number" },

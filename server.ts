@@ -58,6 +58,14 @@ async function startServer() {
 
   // App Version & In-App 1-Click Update Info Endpoint
   app.get('/api/app-version', (_req, res) => {
+    const apkPath = path.resolve(__dirname, 'public', 'ZoroTask-Official.apk');
+    let fileSizeMb = '27.02 MB';
+    try {
+      if (fs.existsSync(apkPath)) {
+        const mb = fs.statSync(apkPath).size / (1024 * 1024);
+        fileSizeMb = `${mb.toFixed(2)} MB`;
+      }
+    } catch {}
     return res.json({
       success: true,
       currentVersion: '2.8.0',
@@ -65,12 +73,12 @@ async function startServer() {
       releaseDate: '30 Oct 2026',
       apkFileName: 'ZoroTask-Official-v2.8.apk',
       downloadUrl: '/ZoroTask-Official.apk',
-      fileSizeMb: '18.66 MB',
+      fileSizeMb,
       forceUpdate: false,
       changelog: [
+        '👥 Team Referral Report updated with full member list & tier filters',
+        '🔗 Previous & legacy referral codes preserved so no invited member is missed',
         '📶 Full-Screen Low Internet Connection Popup Modal with instant reconnect',
-        '🔒 Total app function lock when offline - prevents errors and preserves session',
-        '👑 All 8 VIP Membership Plans (Level 0 Starter to Level 7 Grand Master) synced',
         '⚡ In-place 1-click update directly from app'
       ]
     });

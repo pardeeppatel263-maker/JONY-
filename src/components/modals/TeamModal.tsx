@@ -1,24 +1,63 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { X, Users, Award, TrendingUp, Gift, Percent, CheckCircle2 } from 'lucide-react';
-import { buildTeamHierarchy } from '../../utils/referralUtils';
+import { X, Users, RefreshCw, Crown, Phone } from 'lucide-react';
+import { buildTeamHierarchy, normalizeMobile10 } from '../../utils/referralUtils';
+
+type TierFilter = 'all' | 'l1' | 'l2' | 'l3';
 
 export const TeamModal: React.FC = () => {
-  const { isTeamModalOpen, setIsTeamModalOpen, user, registeredUsers } = useApp();
+  const { isTeamModalOpen, setIsTeamModalOpen, user, registeredUsers, syncReferralWallet } = useApp();
+  const [tierFilter, setTierFilter] = useState<TierFilter>('all');
+  const [isSyncing, setIsSyncing] = useState(false);
 
   const { directTeam, tier2Team, tier3PlusTeam: tier3Team, totalMembers } = useMemo(
     () => buildTeamHierarchy(user, registeredUsers),
-    [user.referralCode, user.mobile, registeredUsers]
+    [user.referralCode, user.mobile, user.previousReferralCodes, registeredUsers]
   );
+
+  const memberRows = useMemo(() => {
+    const tagged = [
+      ...directTeam.map((m) => ({ member: m, tier: 'L1' as const })),
+      ...tier2Team.map((m) => ({ member: m, tier: 'L2' as const })),
+      ...tier3Team.map((m) => ({ member: m, tier: 'L3+' as const })),
+    ];
+    const filtered =
+      tierFilter === 'l1'
+        ? tagged.filter((r) => r.tier === 'L1')
+        : tierFilter === 'l2'
+        ? tagged.filter((r) => r.tier === 'L2')
+        : tierFilter === 'l3'
+        ? tagged.filter((r) => r.tier === 'L3+')
+        : tagged;
+
+    return filtered.sort((a, b) => (b.member.joinedTimestamp || 0) - (a.member.joinedTimestamp || 0));
+  }, [directTeam, tier2Team, tier3Team, tierFilter]);
 
   if (!isTeamModalOpen) return null;
 
   const totalCommission = (user.referralEarnings || 0) + (user.teamTaskEarnings || 0);
 
+  const handleRefreshTeam = async () => {
+    setIsSyncing(true);
+    try {
+      await syncReferralWallet();
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const formatMemberMobile = (mob?: string) => {
+    const clean = normalizeMobile10(mob);
+    if (clean.length === 10) {
+      return `+91 ${clean.slice(0, 4)}•••${clean.slice(-3)}`;
+    }
+    return mob || 'Member';
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
-      <div className="bg-white rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl animate-scaleUp">
-        <div className="bg-gradient-to-r from-purple-800 to-indigo-800 text-white p-4 flex items-center justify-between">
+      <div className="bg-white rounded-3xl w-full max-w-sm max-h-[88vh] flex flex-col overflow-hidden shadow-2xl animate-scaleUp">
+        <div className="bg-gradient-to-r from-purple-800 to-indigo-800 text-white p-4 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-purple-200" />
             <div>
@@ -26,15 +65,25 @@ export const TeamModal: React.FC = () => {
               <p className="text-[10px] text-purple-200">Live Downstream Royalty Network</p>
             </div>
           </div>
-          <button
-            onClick={() => setIsTeamModalOpen(false)}
-            className="p-1 rounded-full text-white/80 hover:text-white cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleRefreshTeam}
+              disabled={isSyncing}
+              title="Refresh Team"
+              className="p-1.5 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              onClick={() => setIsTeamModalOpen(false)}
+              className="p-1 rounded-full text-white/80 hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 space-y-4">
+        <div className="p-4 space-y-3.5 overflow-y-auto flex-1">
           {/* Overview */}
           <div className="grid grid-cols-2 gap-2.5">
             <div className="bg-purple-50 p-3 rounded-2xl border border-purple-100 text-center">
@@ -58,7 +107,13 @@ export const TeamModal: React.FC = () => {
             </h4>
 
             {/* Level 1: 4.5% + 1.6% Daily */}
-            <div className="bg-blue-50/70 rounded-xl p-3 border border-blue-200 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setTierFilter(tierFilter === 'l1' ? 'all' : 'l1')}
+              className={`w-full text-left bg-blue-50/70 rounded-xl p-2.5 border transition-all flex items-center justify-between cursor-pointer ${
+                tierFilter === 'l1' ? 'border-blue-500 ring-1 ring-blue-400' : 'border-blue-200'
+              }`}
+            >
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-black text-blue-900">Level 1 (Direct Friends)</span>
@@ -73,10 +128,16 @@ export const TeamModal: React.FC = () => {
               <span className="text-xs font-black text-blue-800 shrink-0">
                 {directTeam.length} Active
               </span>
-            </div>
+            </button>
 
             {/* Level 2: 1.5% */}
-            <div className="bg-purple-50/70 rounded-xl p-3 border border-purple-200 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setTierFilter(tierFilter === 'l2' ? 'all' : 'l2')}
+              className={`w-full text-left bg-purple-50/70 rounded-xl p-2.5 border transition-all flex items-center justify-between cursor-pointer ${
+                tierFilter === 'l2' ? 'border-purple-500 ring-1 ring-purple-400' : 'border-purple-200'
+              }`}
+            >
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-black text-purple-900">Level 2 (Friends of Friends)</span>
@@ -91,10 +152,16 @@ export const TeamModal: React.FC = () => {
               <span className="text-xs font-black text-purple-800 shrink-0">
                 {tier2Team.length} Active
               </span>
-            </div>
+            </button>
 
             {/* Level 3+: 1.0% */}
-            <div className="bg-emerald-50/70 rounded-xl p-3 border border-emerald-200 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setTierFilter(tierFilter === 'l3' ? 'all' : 'l3')}
+              className={`w-full text-left bg-emerald-50/70 rounded-xl p-2.5 border transition-all flex items-center justify-between cursor-pointer ${
+                tierFilter === 'l3' ? 'border-emerald-500 ring-1 ring-emerald-400' : 'border-emerald-200'
+              }`}
+            >
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-black text-emerald-900">Level 3+ (Downstream Team)</span>
@@ -109,9 +176,93 @@ export const TeamModal: React.FC = () => {
               <span className="text-xs font-black text-emerald-800 shrink-0">
                 {tier3Team.length} Active
               </span>
-            </div>
+            </button>
           </div>
 
+          {/* Invited Team Members List */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                Invited Members ({memberRows.length})
+              </h4>
+              <div className="flex items-center gap-1">
+                {(['all', 'l1', 'l2', 'l3'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setTierFilter(tab)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer transition-colors ${
+                      tierFilter === tab
+                        ? 'bg-purple-700 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab === 'all' ? 'All' : tab.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {memberRows.length === 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center">
+                <p className="text-xs font-semibold text-slate-500">
+                  No members found in this tier yet.
+                </p>
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  Share your invite code or tap the refresh icon above to sync latest members.
+                </p>
+              </div>
+            ) : (
+              <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
+                {memberRows.map(({ member, tier }) => {
+                  const vipLvl = member.vipLevel || 0;
+                  const tierBadgeClass =
+                    tier === 'L1'
+                      ? 'bg-blue-100 text-blue-700 border-blue-200'
+                      : tier === 'L2'
+                      ? 'bg-purple-100 text-purple-700 border-purple-200'
+                      : 'bg-emerald-100 text-emerald-700 border-emerald-200';
+                  return (
+                    <div
+                      key={normalizeMobile10(member.mobile) || member.referralCode || member.name}
+                      className="bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-800 truncate">
+                            {member.name || 'Member'}
+                          </span>
+                          <span className={`text-[9px] font-black px-1.5 py-0.2 rounded border ${tierBadgeClass}`}>
+                            {tier}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] text-slate-500 mt-0.5">
+                          <span className="inline-flex items-center gap-0.5 font-mono">
+                            <Phone className="w-2.5 h-2.5" />
+                            {formatMemberMobile(member.mobile)}
+                          </span>
+                          {member.joinedDate && <span>&bull; {member.joinedDate}</span>}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg border ${
+                          vipLvl > 0
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-white text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {vipLvl > 0 && <Crown className="w-2.5 h-2.5 text-amber-500" />}
+                        {vipLvl > 0 ? `VIP ${vipLvl}` : 'Free'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 pt-2 border-t border-slate-100 shrink-0">
           <button
             onClick={() => setIsTeamModalOpen(false)}
             className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs active:scale-98 transition-all cursor-pointer"

@@ -566,9 +566,27 @@ const mergeUserPreservingMembershipAndHistory = (
       ? todayStr
       : cloudData.lastVideoWatchDate || curr.lastVideoWatchDate;
 
+  const mergedReferralCode =
+    cloudData.referralCode && String(cloudData.referralCode).trim()
+      ? String(cloudData.referralCode).trim()
+      : curr.referralCode;
+  const mergedReferredBy =
+    cloudData.referredBy && String(cloudData.referredBy).trim()
+      ? String(cloudData.referredBy).trim()
+      : curr.referredBy;
+  const mergedPreviousCodes = Array.from(
+    new Set([
+      ...(Array.isArray(curr.previousReferralCodes) ? curr.previousReferralCodes : []),
+      ...(Array.isArray(cloudData.previousReferralCodes) ? cloudData.previousReferralCodes : []),
+    ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))
+  );
+
   return {
     ...curr,
     ...cloudData,
+    referralCode: mergedReferralCode,
+    ...(mergedReferredBy !== undefined ? { referredBy: mergedReferredBy } : {}),
+    ...(mergedPreviousCodes.length > 0 ? { previousReferralCodes: mergedPreviousCodes } : {}),
     vipLevel: mergedVip,
     vipTag: mergedVipTag,
     purchasedPlanIds: mergedPlans,
@@ -1490,6 +1508,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const dataToSave: any = {
         ...targetUser,
       };
+      if (!dataToSave.referralCode || !String(dataToSave.referralCode).trim()) {
+        delete dataToSave.referralCode;
+      }
+      if (!dataToSave.referredBy || !String(dataToSave.referredBy).trim()) {
+        delete dataToSave.referredBy;
+      }
       if (txs) {
         dataToSave.transactions = txs;
       }
@@ -1502,22 +1526,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastTeamFetchAtRef = useRef<number>(0);
   const lastTeamFetchKeyRef = useRef<string>('');
 
-  // Targeted downline team loader: fetches Level 1-8 referrals for the current user from live Firestore
+  // Targeted downline team loader: fetches Level 1-10 referrals for the current user from live Firestore
   const fetchDownlineTeamFromFirestore = async (
-    targetUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile'> | null | undefined,
+    targetUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile' | 'previousReferralCodes'> | null | undefined,
     force = false
   ): Promise<RegisteredUserAccount[]> => {
     if (!targetUser?.mobile) return [];
     const selfMob = normalizeMobile(targetUser.mobile);
     const normCode = (targetUser.referralCode || '').trim().toUpperCase();
-    const fetchKey = `${selfMob}:${normCode}`;
+    const prevCodesKey = Array.isArray(targetUser.previousReferralCodes)
+      ? targetUser.previousReferralCodes.join(',')
+      : '';
+    const fetchKey = `${selfMob}:${normCode}:${prevCodesKey}`;
     const now = Date.now();
-    const cooldownMs = force ? 25000 : 120000;
+    const cooldownMs = force ? 8000 : 120000;
     if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < cooldownMs) {
       return [];
     }
-    lastTeamFetchKeyRef.current = fetchKey;
-    lastTeamFetchAtRef.current = now;
+    if (force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < cooldownMs) {
+      return [];
+    }
 
     const collected = new Map<string, RegisteredUserAccount>();
     if (selfMob) collected.set(selfMob, targetUser as RegisteredUserAccount);
@@ -1526,10 +1554,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const idList = Array.from(new Set(idValues)).filter(Boolean);
       if (idList.length === 0) return [];
       const found: RegisteredUserAccount[] = [];
-      for (let i = 0; i < Math.min(idList.length, 200); i += 10) {
+      for (let i = 0; i < idList.length; i += 10) {
         const chunk = idList.slice(i, i + 10);
         try {
-          const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(100));
+          const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(500));
           const snap = force
             ? await getDocsFromServer(q).catch(() => getDocs(q))
             : await getDocs(q);
@@ -1550,13 +1578,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       let frontierUsers = await queryByReferrers(buildFirestoreReferrerQueryValues(targetUser, true));
-      for (let depth = 2; depth <= 8 && frontierUsers.length > 0; depth++) {
+      for (let depth = 2; depth <= 10 && frontierUsers.length > 0; depth++) {
         const nextQueryIds: string[] = [];
         frontierUsers.forEach((u) => {
           buildFirestoreReferrerQueryValues(u, true).forEach((id) => nextQueryIds.push(id));
         });
         frontierUsers = await queryByReferrers(nextQueryIds);
       }
+
+      lastTeamFetchKeyRef.current = fetchKey;
+      lastTeamFetchAtRef.current = Date.now();
 
       const teamList = Array.from(collected.values());
       if (teamList.length > 0) {
@@ -1592,7 +1623,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!isLoggedIn || !user?.mobile) return;
     fetchDownlineTeamFromFirestore(user, isTeamViewScreen);
-  }, [isTeamViewScreen, isLoggedIn, user?.mobile, user?.referralCode]);
+  }, [isTeamViewScreen, isLoggedIn, user?.mobile, user?.referralCode, user?.previousReferralCodes]);
 
   const isAdminScreen = currentScreen === 'admin';
 
@@ -2366,6 +2397,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               current.isBlocked === user.isBlocked &&
               current.totalEarned === user.totalEarned &&
               current.todayVideosWatched === user.todayVideosWatched &&
+              current.referralCode === user.referralCode &&
+              current.referredBy === user.referredBy &&
+              current.referralEarnings === user.referralEarnings &&
+              current.teamTaskEarnings === user.teamTaskEarnings &&
+              JSON.stringify(current.previousReferralCodes || []) === JSON.stringify(user.previousReferralCodes || []) &&
               JSON.stringify(current.purchasedPlanIds || []) === JSON.stringify(user.purchasedPlanIds || []) &&
               (current.transactions?.length || 0) === transactions.length
             ) {
@@ -2413,6 +2449,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     user?.isBlocked,
     user?.todayVideosWatched,
     user?.mobile,
+    user?.referralCode,
+    user?.referredBy,
+    user?.previousReferralCodes,
+    user?.referralEarnings,
+    user?.teamTaskEarnings,
     transactions.length,
     isLoggedIn,
   ]);
@@ -3549,10 +3590,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const match = registeredUsers.find((u) => {
       const uMob = normalizeMobile(u.mobile);
       const uCode = (u.referralCode || '').trim().toUpperCase();
+      const prevCodes = Array.isArray(u.previousReferralCodes)
+        ? u.previousReferralCodes.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+        : [];
       const derivedZt = uMob.length >= 6 ? `ZT${uMob.slice(-6)}` : '';
       const derivedTv = uMob.length >= 6 ? `TV${uMob.slice(-6)}` : '';
       return (
         (uCode && candidates.has(uCode)) ||
+        prevCodes.some((pc) => candidates.has(pc)) ||
         (derivedZt && candidates.has(derivedZt)) ||
         (derivedTv && candidates.has(derivedTv)) ||
         (uMob && candidates.has(uMob))
@@ -3606,14 +3651,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ])
     ).filter(Boolean);
 
-    // 0. Check local memory first (including derived ZT/TV codes for legacy profiles without referralCode field)
+    // 0. Check local memory first (including previousReferralCodes & derived ZT/TV codes)
     const inMem = registeredUsers.find((u) => {
       const uMob = normalizeMobile(u.mobile);
       const uCode = (u.referralCode || '').trim().toUpperCase();
+      const prevCodes = Array.isArray(u.previousReferralCodes)
+        ? u.previousReferralCodes.map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+        : [];
       const derivedZt = uMob.length >= 6 ? `ZT${uMob.slice(-6)}` : '';
       const derivedTv = uMob.length >= 6 ? `TV${uMob.slice(-6)}` : '';
       return (
         (uCode && candidateCodes.includes(uCode)) ||
+        prevCodes.some((pc) => candidateCodes.includes(pc)) ||
         (derivedZt && candidateCodes.includes(derivedZt)) ||
         (derivedTv && candidateCodes.includes(derivedTv)) ||
         (digits.length >= 10 && uMob === digits.slice(-10))
@@ -3679,6 +3728,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const qSnap = await withTimeout(getDocsFromServer(q).catch(() => getDocs(q)));
         if (!qSnap.empty) {
           const docSnap = qSnap.docs[0];
+          const cloudData = docSnap.data() as RegisteredUserAccount;
+          const docId = normalizeMobile(cloudData.mobile) || docSnap.id;
+          const res = { user: cloudData, docId };
+          referralLookupCacheRef.current.set(clean, { res, ts: Date.now() });
+          return res;
+        }
+        const prevQ = query(
+          collection(db, 'users'),
+          where('previousReferralCodes', 'array-contains-any', chunk),
+          limit(1)
+        );
+        const prevSnap = await withTimeout(getDocsFromServer(prevQ).catch(() => getDocs(prevQ)));
+        if (!prevSnap.empty) {
+          const docSnap = prevSnap.docs[0];
           const cloudData = docSnap.data() as RegisteredUserAccount;
           const docId = normalizeMobile(cloudData.mobile) || docSnap.id;
           const res = { user: cloudData, docId };

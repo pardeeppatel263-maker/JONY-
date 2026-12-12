@@ -177,6 +177,7 @@ export interface UserProfile {
   mobile: string;
   email: string;
   referralCode: string;
+  previousReferralCodes?: string[];
   referredBy?: string;
   balance: number;
   totalEarned: number;

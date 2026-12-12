@@ -6,7 +6,7 @@ import { buildTeamHierarchy, normalizeMobile10 } from '../../utils/referralUtils
 type TierFilter = 'all' | 'l1' | 'l2' | 'l3';
 
 export const TeamModal: React.FC = () => {
-  const { isTeamModalOpen, setIsTeamModalOpen, user, registeredUsers, syncReferralWallet } = useApp();
+  const { isTeamModalOpen, setIsTeamModalOpen, user, registeredUsers, syncReferralWallet, isTeamSyncing } = useApp();
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -36,6 +36,7 @@ export const TeamModal: React.FC = () => {
   if (!isTeamModalOpen) return null;
 
   const totalCommission = (user.referralEarnings || 0) + (user.teamTaskEarnings || 0);
+  const syncingNow = isSyncing || isTeamSyncing;
 
   const handleRefreshTeam = async () => {
     setIsSyncing(true);
@@ -68,11 +69,11 @@ export const TeamModal: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               onClick={handleRefreshTeam}
-              disabled={isSyncing}
+              disabled={syncingNow}
               title="Refresh Team"
               className="p-1.5 rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${syncingNow ? 'animate-spin' : ''}`} />
             </button>
             <button
               onClick={() => setIsTeamModalOpen(false)}

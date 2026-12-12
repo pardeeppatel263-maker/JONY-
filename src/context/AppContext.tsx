@@ -178,6 +178,7 @@ interface AppContextType {
   validateReferralCode: (code: string) => { isValid: boolean; referrerName?: string };
   validateReferralCodeAsync: (code: string) => Promise<{ isValid: boolean; referrerName?: string }>;
   syncReferralWallet: () => Promise<void>;
+  isTeamSyncing: boolean;
   isFreeTrialActive: boolean;
   freeTrialHoursLeft: number;
   refreshAppData: () => Promise<void>;
@@ -568,17 +569,24 @@ const mergeUserPreservingMembershipAndHistory = (
 
   const mergedReferralCode =
     cloudData.referralCode && String(cloudData.referralCode).trim()
-      ? String(cloudData.referralCode).trim()
+      ? String(cloudData.referralCode).trim().toUpperCase()
       : curr.referralCode;
   const mergedReferredBy =
     cloudData.referredBy && String(cloudData.referredBy).trim()
       ? String(cloudData.referredBy).trim()
       : curr.referredBy;
+  const rawPrevList = !isFromCache && Array.isArray(cloudData.previousReferralCodes)
+    ? cloudData.previousReferralCodes
+    : [
+        ...(Array.isArray(curr.previousReferralCodes) ? curr.previousReferralCodes : []),
+        ...(Array.isArray(cloudData.previousReferralCodes) ? cloudData.previousReferralCodes : []),
+      ];
   const mergedPreviousCodes = Array.from(
-    new Set([
-      ...(Array.isArray(curr.previousReferralCodes) ? curr.previousReferralCodes : []),
-      ...(Array.isArray(cloudData.previousReferralCodes) ? cloudData.previousReferralCodes : []),
-    ].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean))
+    new Set(
+      rawPrevList
+        .map((c) => String(c || '').trim().toUpperCase())
+        .filter((c) => Boolean(c) && c !== mergedReferralCode)
+    )
   );
 
   return {
@@ -1523,10 +1531,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const [isTeamSyncing, setIsTeamSyncing] = useState<boolean>(false);
   const lastTeamFetchAtRef = useRef<number>(0);
   const lastTeamFetchKeyRef = useRef<string>('');
+  const inFlightTeamFetchRef = useRef<Map<string, Promise<RegisteredUserAccount[]>>>(new Map());
 
-  // Targeted downline team loader: fetches Level 1-10 referrals for the current user from live Firestore
+  const mergeTeamMembersIntoState = (teamMembers: RegisteredUserAccount[], selfMob: string) => {
+    if (!teamMembers || teamMembers.length === 0) return;
+    setRegisteredUsers((prev) => {
+      const byMob = new Map<string, RegisteredUserAccount>();
+      prev.forEach((u) => {
+        const m = normalizeMobile(u?.mobile);
+        if (m) byMob.set(m, u);
+      });
+      let changed = false;
+      teamMembers.forEach((u) => {
+        const m = normalizeMobile(u?.mobile);
+        if (!m) return;
+        const existing = byMob.get(m);
+        if (
+          !existing ||
+          existing.name !== u.name ||
+          existing.vipLevel !== u.vipLevel ||
+          existing.vipTag !== u.vipTag ||
+          existing.referralCode !== u.referralCode ||
+          existing.referredBy !== u.referredBy ||
+          JSON.stringify(existing.previousReferralCodes || []) !== JSON.stringify(u.previousReferralCodes || []) ||
+          existing.balance !== u.balance
+        ) {
+          byMob.set(m, existing ? { ...existing, ...u } : u);
+          changed = true;
+        }
+      });
+      if (!changed) return prev;
+      const merged = Array.from(byMob.values());
+      safeSetLocalStorage(
+        'taskvibe_registered_users',
+        JSON.stringify(compactRegisteredUsersForStorage(merged, selfMob)),
+        'secondary'
+      );
+      return merged;
+    });
+  };
+
+  // Fast parallel downline team loader: fetches Level 1-10 referrals from live Firestore in parallel chunks
   const fetchDownlineTeamFromFirestore = async (
     targetUser: Pick<UserProfile | RegisteredUserAccount, 'referralCode' | 'mobile' | 'previousReferralCodes'> | null | undefined,
     force = false
@@ -1539,91 +1587,216 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : '';
     const fetchKey = `${selfMob}:${normCode}:${prevCodesKey}`;
     const now = Date.now();
-    const cooldownMs = force ? 8000 : 120000;
-    if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < cooldownMs) {
-      return [];
-    }
-    if (force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < cooldownMs) {
+    if (!force && lastTeamFetchKeyRef.current === fetchKey && now - lastTeamFetchAtRef.current < 20000) {
       return [];
     }
 
-    const collected = new Map<string, RegisteredUserAccount>();
-    if (selfMob) collected.set(selfMob, targetUser as RegisteredUserAccount);
+    const inFlightKey = `${fetchKey}:${force ? 'force' : 'bg'}`;
+    const existingPromise = inFlightTeamFetchRef.current.get(inFlightKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
 
-    const queryByReferrers = async (idValues: string[]): Promise<RegisteredUserAccount[]> => {
-      const idList = Array.from(new Set(idValues)).filter(Boolean);
-      if (idList.length === 0) return [];
-      const found: RegisteredUserAccount[] = [];
-      for (let i = 0; i < idList.length; i += 10) {
-        const chunk = idList.slice(i, i + 10);
-        try {
-          const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(500));
-          const snap = force
-            ? await getDocsFromServer(q).catch(() => getDocs(q))
-            : await getDocs(q);
+    const runFetch = (async (): Promise<RegisteredUserAccount[]> => {
+      setIsTeamSyncing(true);
+      const collected = new Map<string, RegisteredUserAccount>();
+      if (selfMob) collected.set(selfMob, targetUser as RegisteredUserAccount);
+
+      const queryByReferrers = async (idValues: string[]): Promise<RegisteredUserAccount[]> => {
+        const idList = Array.from(new Set(idValues)).filter(Boolean);
+        if (idList.length === 0) return [];
+        const chunks: string[][] = [];
+        for (let i = 0; i < idList.length; i += 10) {
+          chunks.push(idList.slice(i, i + 10));
+        }
+
+        const snapshots = await Promise.all(
+          chunks.map(async (chunk) => {
+            try {
+              const q = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(500));
+              const serverFirst = getDocsFromServer(q).catch(() => getDocs(q));
+              const snap = await Promise.race([
+                serverFirst,
+                new Promise<Awaited<ReturnType<typeof getDocs>>>((resolve, reject) =>
+                  setTimeout(() => {
+                    getDocs(q).then(resolve).catch(reject);
+                  }, 4500)
+                ),
+              ]);
+              return snap;
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        const found: RegisteredUserAccount[] = [];
+        for (const snap of snapshots) {
+          if (!snap) continue;
           snap.forEach((d) => {
-            const data = d.data() as RegisteredUserAccount;
-            const mob = normalizeMobile(data?.mobile || d.id);
+            const rawData = d.data() as RegisteredUserAccount;
+            const mob = normalizeMobile(rawData?.mobile || d.id);
             if (mob && !collected.has(mob)) {
-              if (!data.mobile && mob.length === 10) data.mobile = `+91 ${mob}`;
-              if (!data.referralCode && mob.length >= 6) data.referralCode = `ZT${mob.slice(-6)}`;
-              collected.set(mob, data);
-              found.push(data);
+              const memberData: RegisteredUserAccount = {
+                ...rawData,
+                mobile: rawData.mobile || (mob.length === 10 ? `+91 ${mob}` : mob),
+              };
+              collected.set(mob, memberData);
+              found.push(memberData);
             }
           });
-        } catch {}
-      }
-      return found;
-    };
+        }
+        return found;
+      };
 
-    try {
-      let frontierUsers = await queryByReferrers(buildFirestoreReferrerQueryValues(targetUser, true));
-      for (let depth = 2; depth <= 10 && frontierUsers.length > 0; depth++) {
-        const nextQueryIds: string[] = [];
-        frontierUsers.forEach((u) => {
-          buildFirestoreReferrerQueryValues(u, true).forEach((id) => nextQueryIds.push(id));
-        });
-        frontierUsers = await queryByReferrers(nextQueryIds);
-      }
-
-      lastTeamFetchKeyRef.current = fetchKey;
-      lastTeamFetchAtRef.current = Date.now();
-
-      const teamList = Array.from(collected.values());
-      if (teamList.length > 0) {
-        setRegisteredUsers((prev) => {
-          const byMob = new Map<string, RegisteredUserAccount>();
-          prev.forEach((u) => {
-            const m = normalizeMobile(u?.mobile);
-            if (m) byMob.set(m, u);
+      try {
+        let frontierUsers = await queryByReferrers(buildFirestoreReferrerQueryValues(targetUser, true));
+        for (let depth = 2; depth <= 10 && frontierUsers.length > 0; depth++) {
+          const nextQueryIds: string[] = [];
+          frontierUsers.forEach((u) => {
+            buildFirestoreReferrerQueryValues(u, true).forEach((id) => nextQueryIds.push(id));
           });
-          teamList.forEach((u) => {
-            const m = normalizeMobile(u?.mobile);
-            if (m) byMob.set(m, u);
-          });
-          const merged = Array.from(byMob.values());
-          safeSetLocalStorage(
-            'taskvibe_registered_users',
-            JSON.stringify(compactRegisteredUsersForStorage(merged, selfMob)),
-            'secondary'
-          );
-          return merged;
-        });
+          frontierUsers = await queryByReferrers(nextQueryIds);
+        }
+
+        lastTeamFetchKeyRef.current = fetchKey;
+        lastTeamFetchAtRef.current = Date.now();
+
+        const teamList = Array.from(collected.values());
+        mergeTeamMembersIntoState(teamList, selfMob);
+        return teamList;
+      } catch (err) {
+        console.warn('Downline team fetch warning:', err);
+        return [];
+      } finally {
+        setIsTeamSyncing(false);
+        inFlightTeamFetchRef.current.delete(inFlightKey);
       }
-      return teamList;
-    } catch (err) {
-      console.warn('Downline team fetch warning:', err);
-      return [];
-    }
+    })();
+
+    inFlightTeamFetchRef.current.set(inFlightKey, runFetch);
+    return runFetch;
   };
 
   const isTeamViewScreen = currentScreen === 'referral_earn' || isTeamModalOpen;
+  const prevCodesDepsKey = Array.isArray(user?.previousReferralCodes)
+    ? user.previousReferralCodes.join(',')
+    : '';
 
-  // Load user's downline team once on login/boot AND refresh when Referral/Team view opens (avoids re-fetching on unrelated tab switches)
+  // Real-time live downline synchronization (Level 1 live stream + parallel L2-L10 sync on Web & APK)
   useEffect(() => {
     if (!isLoggedIn || !user?.mobile) return;
+    const selfMob = normalizeMobile(user.mobile);
+    if (!selfMob || selfMob.length < 10) return;
+
     fetchDownlineTeamFromFirestore(user, isTeamViewScreen);
-  }, [isTeamViewScreen, isLoggedIn, user?.mobile, user?.referralCode, user?.previousReferralCodes]);
+
+    const l1QueryVals = buildFirestoreReferrerQueryValues(user, true);
+    const l1Chunks: string[][] = [];
+    for (let i = 0; i < l1QueryVals.length; i += 10) {
+      l1Chunks.push(l1QueryVals.slice(i, i + 10));
+    }
+
+    const unsubscribes: Array<() => void> = [];
+    const l1DocsByChunk = new Map<number, RegisteredUserAccount[]>();
+    let l2Unsubs: Array<() => void> = [];
+    let lastL2Signature = '';
+
+    const attachLevel2Listeners = (l1Members: RegisteredUserAccount[]) => {
+      if (!isTeamViewScreen) return;
+      const l2IdsSet = new Set<string>();
+      l1Members.forEach((m) => {
+        buildFirestoreReferrerQueryValues(m, true).forEach((id) => l2IdsSet.add(id));
+      });
+      const l2Ids = Array.from(l2IdsSet).filter(Boolean);
+      const signature = l2Ids.join('|');
+      if (signature === lastL2Signature) return;
+      lastL2Signature = signature;
+
+      l2Unsubs.forEach((u) => {
+        try { u(); } catch {}
+      });
+      l2Unsubs = [];
+
+      for (let i = 0; i < l2Ids.length; i += 10) {
+        const chunk = l2Ids.slice(i, i + 10);
+        try {
+          const q2 = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(500));
+          const unsub2 = onSnapshot(
+            q2,
+            (snap) => {
+              const l2Members: RegisteredUserAccount[] = [];
+              snap.forEach((d) => {
+                const rawData = d.data() as RegisteredUserAccount;
+                const mob = normalizeMobile(rawData?.mobile || d.id);
+                if (mob && mob !== selfMob) {
+                  l2Members.push({
+                    ...rawData,
+                    mobile: rawData.mobile || (mob.length === 10 ? `+91 ${mob}` : mob),
+                  });
+                }
+              });
+              if (l2Members.length > 0) {
+                mergeTeamMembersIntoState(l2Members, selfMob);
+                if (!snap.metadata.fromCache) {
+                  fetchDownlineTeamFromFirestore(user, true);
+                }
+              }
+            },
+            () => {}
+          );
+          l2Unsubs.push(unsub2);
+        } catch {}
+      }
+    };
+
+    l1Chunks.forEach((chunk, chunkIdx) => {
+      let seenInitialServer = false;
+      try {
+        const q1 = query(collection(db, 'users'), where('referredBy', 'in', chunk), limit(500));
+        const unsub = onSnapshot(
+          q1,
+          (snap) => {
+            const membersInChunk: RegisteredUserAccount[] = [];
+            snap.forEach((d) => {
+              const rawData = d.data() as RegisteredUserAccount;
+              const mob = normalizeMobile(rawData?.mobile || d.id);
+              if (mob && mob !== selfMob) {
+                membersInChunk.push({
+                  ...rawData,
+                  mobile: rawData.mobile || (mob.length === 10 ? `+91 ${mob}` : mob),
+                });
+              }
+            });
+            l1DocsByChunk.set(chunkIdx, membersInChunk);
+            const allL1: RegisteredUserAccount[] = [];
+            l1DocsByChunk.forEach((arr) => allL1.push(...arr));
+            if (allL1.length > 0) {
+              mergeTeamMembersIntoState(allL1, selfMob);
+            }
+            attachLevel2Listeners(allL1);
+            if (!snap.metadata.fromCache) {
+              if (seenInitialServer) {
+                fetchDownlineTeamFromFirestore(user, true);
+              }
+              seenInitialServer = true;
+            }
+          },
+          () => {}
+        );
+        unsubscribes.push(unsub);
+      } catch {}
+    });
+
+    return () => {
+      unsubscribes.forEach((u) => {
+        try { u(); } catch {}
+      });
+      l2Unsubs.forEach((u) => {
+        try { u(); } catch {}
+      });
+    };
+  }, [isTeamViewScreen, isLoggedIn, user?.mobile, user?.referralCode, prevCodesDepsKey]);
 
   const isAdminScreen = currentScreen === 'admin';
 
@@ -1631,7 +1804,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!isAdminScreen) return;
     try {
-      const usersQuery = query(collection(db, 'users'), orderBy('joinedTimestamp', 'desc'), limit(300));
+      const usersQuery = query(collection(db, 'users'), orderBy('joinedTimestamp', 'desc'), limit(1000));
       const unsubscribe = onSnapshot(
         usersQuery,
         (snapshot) => {
@@ -2326,6 +2499,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 curr.vipTag === merged.vipTag &&
                 curr.referralCode === merged.referralCode &&
                 curr.referredBy === merged.referredBy &&
+                JSON.stringify(curr.previousReferralCodes || []) === JSON.stringify(merged.previousReferralCodes || []) &&
                 curr.freeTrialOverride === merged.freeTrialOverride &&
                 curr.totalEarned === merged.totalEarned &&
                 curr.todayVideosWatched === merged.todayVideosWatched &&
@@ -3028,10 +3202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const normalizedAccount: RegisteredUserAccount = {
         ...account,
         mobile: account.mobile || `+91 ${cleanMobile}`,
-        referralCode:
-          account.referralCode && account.referralCode.trim()
-            ? account.referralCode.trim()
-            : `ZT${cleanMobile.slice(-6)}`,
+        referralCode: account.referralCode && account.referralCode.trim() ? account.referralCode.trim() : '',
         ...(needsTrialTimestamps
           ? { trialStartedAt: nowTs, joinedTimestamp: nowTs }
           : {}),
@@ -3093,13 +3264,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       completeSessionLogin(localUserMatch, false);
 
-      findUserDocInFirestore(cleanMobile)
+      findUserDocInFirestore(cleanMobile, true)
         .then((found) => {
           if (found) {
             const fresh = found.data;
-            if (!fresh.referralCode) {
-              fresh.referralCode = cleanMobile.length >= 6 ? `ZT${cleanMobile.slice(-6)}` : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
-              setDoc(doc(db, 'users', cleanMobile), { referralCode: fresh.referralCode }, { merge: true }).catch(() => {});
+            if (!fresh.referralCode && !found.fromCache) {
+              fresh.referralCode = `ZT${Math.floor(100000 + Math.random() * 900000)}`;
+              setDoc(doc(db, 'users', found.docId || cleanMobile), { referralCode: fresh.referralCode }, { merge: true }).catch(() => {});
             }
             const isOfflineCache = found.fromCache || (typeof navigator !== 'undefined' && navigator.onLine === false);
             setUser((curr) => {
@@ -3156,9 +3327,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const matched: RegisteredUserAccount = foundCloud.data;
-    if (!matched.referralCode) {
-      matched.referralCode = cleanMobile.length >= 6 ? `ZT${cleanMobile.slice(-6)}` : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
-      setDoc(doc(db, 'users', cleanMobile), { referralCode: matched.referralCode }, { merge: true }).catch(() => {});
+    if (!matched.referralCode && !foundCloud.fromCache) {
+      matched.referralCode = `ZT${Math.floor(100000 + Math.random() * 900000)}`;
+      setDoc(doc(db, 'users', foundCloud.docId || cleanMobile), { referralCode: matched.referralCode }, { merge: true }).catch(() => {});
     }
 
     const cloudStoredPass =
@@ -4540,10 +4711,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         safePlans[1];
       const planId = targetPlan?.id || deposit.planId || `plan_lv${finalLevel}`;
       const vipTag = targetPlan?.levelTag || `Level ${finalLevel}`;
-      const ensuredReferralCode =
-        resolvedUser.referralCode && resolvedUser.referralCode.trim()
-          ? resolvedUser.referralCode.trim()
-          : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
+      const hasExistingRefCode = Boolean(resolvedUser.referralCode && resolvedUser.referralCode.trim());
+      const ensuredReferralCode = hasExistingRefCode
+        ? resolvedUser.referralCode.trim()
+        : `ZT${Math.floor(100000 + Math.random() * 900000)}`;
       const ensuredName =
         resolvedUser.name && resolvedUser.name !== 'Member'
           ? resolvedUser.name
@@ -4565,7 +4736,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           vipLevel: maxLevel,
           vipTag,
           purchasedPlanIds: currentPurchased,
-          referralCode: ensuredReferralCode,
+          ...(hasExistingRefCode ? {} : { referralCode: ensuredReferralCode }),
         };
       } else {
         const depositAmount = Number(deposit.amount) || 0;
@@ -4583,7 +4754,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           name: ensuredName,
           balance: (Number(resolvedUser.balance) || 0) + totalCredited,
           totalEarned: (Number(resolvedUser.totalEarned) || 0) + totalCredited,
-          referralCode: ensuredReferralCode,
+          ...(hasExistingRefCode ? {} : { referralCode: ensuredReferralCode }),
         };
       }
 
@@ -9595,6 +9766,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         validateReferralCode,
         validateReferralCodeAsync,
         syncReferralWallet,
+        isTeamSyncing,
         isFreeTrialActive,
         freeTrialHoursLeft,
         refreshAppData,

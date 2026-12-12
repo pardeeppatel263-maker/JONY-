@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 
 export const ReferralEarnScreen: React.FC = () => {
-  const { user, copyText, showToast, registeredUsers, setIsTeamModalOpen, syncReferralWallet } = useApp();
+  const { user, copyText, showToast, registeredUsers, setIsTeamModalOpen, syncReferralWallet, isTeamSyncing } = useApp();
   const [isSyncing, setIsSyncing] = useState(false);
   const cleanMob = (user.mobile || '').replace(/\D/g, '').slice(-10);
   const referralCode =
@@ -37,10 +37,15 @@ export const ReferralEarnScreen: React.FC = () => {
     [referralCode, user.mobile, user.previousReferralCodes, registeredUsers]
   );
 
+  const syncingNow = isSyncing || isTeamSyncing;
+
   const handleManualSync = async () => {
     setIsSyncing(true);
-    await syncReferralWallet();
-    setIsSyncing(false);
+    try {
+      await syncReferralWallet();
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const handleShare = async () => {
@@ -140,10 +145,10 @@ export const ReferralEarnScreen: React.FC = () => {
               </div>
               <button
                 onClick={handleManualSync}
-                disabled={isSyncing}
+                disabled={syncingNow}
                 className="mt-1 text-[9px] text-emerald-700 bg-emerald-50 hover:bg-emerald-100 py-0.5 px-2 rounded-full border border-emerald-200 font-bold flex items-center justify-center gap-1 mx-auto transition cursor-pointer"
               >
-                <span>{isSyncing ? 'Syncing...' : '↻ Refresh Wallet'}</span>
+                <span>{syncingNow ? 'Syncing...' : '↻ Refresh Wallet'}</span>
               </button>
             </div>
           </div>

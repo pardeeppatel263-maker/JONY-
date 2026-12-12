@@ -2320,18 +2320,6 @@ export const AdminPanelScreen: React.FC = () => {
 
         <div className="flex items-center gap-2 sm:gap-3">
           <button
-            type="button"
-            onClick={() => setActiveTab('leaderboard')}
-            className={`flex items-center gap-1.5 text-xs font-black px-3 py-2 rounded-xl transition border cursor-pointer ${
-              activeTab === 'leaderboard'
-                ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 border-amber-300 shadow-md shadow-amber-500/20'
-                : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35'
-            }`}
-          >
-            <Trophy className="w-3.5 h-3.5" />
-            <span>Leaderboard</span>
-          </button>
-          <button
             onClick={() => navigate('home')}
             className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition border border-slate-700"
           >
@@ -2468,7 +2456,7 @@ export const AdminPanelScreen: React.FC = () => {
         </div>
 
         {/* Tab Navigation Navigation Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-800 scrollbar-none">
           <button
             onClick={() => setActiveTab('dashboard')}
             className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition-all ${
